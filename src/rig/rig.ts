@@ -7,6 +7,7 @@ import type { BufferAttribute, Object3D, SkinnedMesh } from 'three';
 import { CANON_BONES, CANON_BY_NAME, CANON_ENDS } from './canon.ts';
 import type { BoneMap } from './boneMap.ts';
 import { missingRequired } from './boneMap.ts';
+import { SKIRT_UPPER } from './prepare.ts';
 import type { ContactSet, RigBoneData, RigData, RigEndData } from '../pose/rigData.ts';
 import type { SolveOutput } from '../pose/solve.ts';
 
@@ -39,6 +40,9 @@ const CAPSULE_SEGMENTS: [string, string[]][] = [
   ]),
 ];
 
+/** Ball of a foot without toes: this fraction of the way from heel to toe tip (heel to ball is about 70% of a foot). */
+const BALL_ALONG = 0.7;
+
 /** Torso segments whose capsule radius is the body's depth, not its width. */
 const DEPTH_CAPSULES = new Set(['spine_mid', 'chest']);
 
@@ -65,6 +69,8 @@ export class Rig {
   private readonly hipsParentInv: Matrix3;
   private readonly hipsRestLocal: Vector3;
   private readonly helpers: { helper: Object3D; child: Object3D; helperRest: Quaternion; childRestInv: Quaternion }[] = [];
+  /** skirt bones (see prepare.ts): each turns by the average of two canonical bones */
+  private readonly skirts = new Map<Object3D, { a: string; b: string; restQ: Quaternion }>();
   /** sampled skin vertices by body region, for measuring contact with the ground */
   private readonly contact = new Map<ContactSet, { mesh: SkinnedMesh; index: number }[]>();
 
@@ -127,6 +133,15 @@ export class Rig {
       restPos.set(canon, p);
       restQuat.set(canon, q);
     }
+    model.traverse((o) => {
+      const drivers = o.userData['skirt'] as unknown;
+      if (Array.isArray(drivers) && drivers.length === 2 && typeof drivers[0] === 'string' && typeof drivers[1] === 'string') {
+        const p = new Vector3();
+        const q = new Quaternion();
+        o.matrixWorld.decompose(p, q, tmpS);
+        this.skirts.set(o, { a: drivers[0], b: drivers[1], restQ: q });
+      }
+    });
 
     const canonParent = (o: Object3D): string | null => {
       let p = o.parent;
@@ -164,6 +179,11 @@ export class Rig {
             dir = null;
           }
         }
+        if (dir === null && def.name === 'head') {
+          // a head without an end bone is upright in a rest pose; continuing
+          // the neck would tilt it, since necks lean forward at rest
+          dir = new Vector3(...def.zero.dir);
+        }
         if (dir === null) {
           // leaf without a child: assume it continues its parent's direction
           const pp = parent === null ? undefined : restPos.get(parent);
@@ -196,9 +216,18 @@ export class Rig {
     const headPos = restPos.get('head') ?? new Vector3();
     const headEnd = restPos.get('head_end');
     const headSize = headEnd !== undefined ? headEnd.distanceTo(headPos) : targetHeight * 0.12;
+    const headData = bones.get('head');
+    if (headEnd === undefined && headData !== undefined) {
+      // a head without an end bone (Rocketbox): a crown point straight above
+      // the head joint in the zero pose, so the head still gets a capsule and
+      // a top for landmarks
+      const zeroOffset = new Vector3(0, headSize, 0);
+      ends.set('head_end', { bone: 'head', zeroOffset });
+      restPos.set('head_end', headPos.clone().add(zeroOffset.clone().applyQuaternion(headData.C.clone().invert())));
+    }
     const ankle = (s: 'l' | 'r'): number => Math.max(0.02, restPos.get(`${s}_foot`)?.y ?? 0.08);
 
-    this.data = { bones, order, ends, height: targetHeight, headSize, ankleHeight: { l: ankle('l'), r: ankle('r') }, capsules: new Map() };
+    this.data = { bones, order, ends, height: targetHeight, headSize, ankleHeight: { l: ankle('l'), r: ankle('r') }, capsules: new Map(), soles: new Map() };
     this.analyzeSkin(model, restPos);
 
     // helper "half joint" bones (see makehuman.ts) follow half of a joint's rotation
@@ -227,13 +256,18 @@ export class Rig {
 
   /**
    * Classify skin vertices by the canonical bone that moves them most, then
-   * (1) keep samples per region for contact measurement and (2) measure the
-   * limb thickness around each bone segment for the collision capsules.
+   * (1) keep samples per region for contact measurement, (2) measure the
+   * limb thickness around each bone segment for the collision capsules and
+   * (3) measure the sole points of feet without a toes bone (RigData.soles).
    */
   private analyzeSkin(model: Object3D, restPos: Map<string, Vector3>): void {
     const canonOf = (o: Object3D | null): string | null => {
       let p = o;
       while (p !== null) {
+        if (this.skirts.has(p)) {
+          // garment on skirt bones: neither hips nor legs (see prepare.ts)
+          return p.name === SKIRT_UPPER ? 'skirt_upper' : 'skirt_lower';
+        }
         const c = this.objToCanon.get(p);
         if (c !== undefined) {
           return c;
@@ -275,6 +309,14 @@ export class Rig {
         dists.set(bone, []);
       }
     }
+    // feet without toes: the sole is measured from the skin (see RigData.soles)
+    const soleSamples = new Map<'l' | 'r', { foot: Vector3[]; heel: Vector3[] }>();
+    for (const sd of ['l', 'r'] as const) {
+      if (restPos.has(`${sd}_foot`) && !restPos.has(`${sd}_toes`)) {
+        soleSamples.set(sd, { foot: [], heel: [] });
+      }
+    }
+    const footHalfWidth = 0.06 * (this.data.height / 1.75);
     const v = new Vector3();
     for (const mesh of meshes) {
       const boneCanon = mesh.skeleton.bones.map((b) => canonOf(b));
@@ -302,6 +344,19 @@ export class Rig {
         v.applyMatrix4(mesh.matrixWorld); // rest pose, character space (root is identity here)
         const side = canon.startsWith('l_') ? 'l' : canon.startsWith('r_') ? 'r' : null;
         const part = side === null ? canon : canon.slice(2);
+        const samples = side === null ? undefined : soleSamples.get(side);
+        const footData = side === null ? undefined : this.data.bones.get(`${side}_foot`);
+        if (samples !== undefined && footData !== undefined && (part === 'foot' || part === 'shin')) {
+          const off = v.clone().sub(footData.restPos).applyQuaternion(footData.C);
+          if (part === 'foot' && bestW > 0.5) {
+            samples.foot.push(off);
+          }
+          // the heel may be skinned to the shin: anything below the ankle
+          // and within a foot's width of it
+          if (off.y < 0 && Math.abs(off.x) < footHalfWidth) {
+            samples.heel.push(off);
+          }
+        }
         // hands and feet are measured separately: they are placed by IK
         if (side !== null && (part === 'foot' || part === 'toes')) {
           add(`${side}_foot`, mesh, i);
@@ -313,6 +368,10 @@ export class Rig {
         // the seat: buttocks and the back of the upper thigh. Not the whole
         // thigh: with sloping thighs the knee end would hang below the seat
         if (v.y < hipsY && (canon === 'hips' || (part === 'thigh' && v.y > seatThighLimit(side)))) {
+          add('seat', mesh, i);
+        }
+        // a robe sat on: its upper part, as for the thighs
+        if (canon === 'skirt_upper' && v.y < hipsY && v.y > Math.min(seatThighLimit('l'), seatThighLimit('r'))) {
           add('seat', mesh, i);
         }
         const to = segEnd.get(canon);
@@ -330,6 +389,29 @@ export class Rig {
           }
         }
       }
+    }
+    for (const [sd, s] of soleSamples) {
+      if (s.foot.length < 8 || s.heel.length < 4) {
+        continue;
+      }
+      // toe tip: the front of the foot, at the bottom of its last 2 cm
+      const front = s.foot.reduce((a, b) => (b.z > a.z ? b : a));
+      const nearFront = s.foot.filter((p) => p.z > front.z - 0.02);
+      const tipY = Math.min(...nearFront.map((p) => p.y));
+      // heel: the back of the sole, at the bottom of its last 2 cm
+      const back = s.heel.reduce((a, b) => (b.z < a.z ? b : a));
+      const nearBack = s.heel.filter((p) => p.z < back.z + 0.02);
+      const heelY = Math.min(...nearBack.map((p) => p.y));
+      // ball: 70% of the way from heel to toe tip, at the bottom of the sole there
+      const ballZ = back.z + BALL_ALONG * (front.z - back.z);
+      const nearBall = s.foot.filter((p) => Math.abs(p.z - ballZ) < 0.02);
+      const ballY = nearBall.length > 0 ? Math.min(...nearBall.map((p) => p.y)) : Math.min(heelY, tipY);
+      const ballX = back.x + BALL_ALONG * (front.x - back.x);
+      this.data.soles.set(sd, {
+        heel: new Vector3(back.x, heelY, back.z),
+        ball: new Vector3(ballX, ballY, ballZ),
+        tip: new Vector3(front.x, tipY, front.z),
+      });
     }
     for (const [bone, list] of dists) {
       const to = segEnd.get(bone);
@@ -367,6 +449,27 @@ export class Rig {
     return min;
   }
 
+  /**
+   * Character-space rotation of a skirt bone: its rest rotation turned by the
+   * average of its two drivers' turns away from their rest rotations.
+   */
+  private skirtRotation(o: Object3D, out: SolveOutput): Quaternion | undefined {
+    const s = this.skirts.get(o);
+    if (s === undefined) {
+      return undefined;
+    }
+    const qa = out.quats.get(s.a);
+    const qb = out.quats.get(s.b);
+    const ra = this.data.bones.get(s.a)?.restQuat;
+    const rb = this.data.bones.get(s.b)?.restQuat;
+    if (qa === undefined || qb === undefined || ra === undefined || rb === undefined) {
+      return undefined;
+    }
+    const da = qa.clone().multiply(ra.clone().invert());
+    const db = qb.clone().multiply(rb.clone().invert());
+    return da.slerp(db, 0.5).multiply(s.restQ);
+  }
+
   /** Apply solver output. Assumes root's world transform is the figure placement. */
   apply(out: SolveOutput): void {
     const hipsObj = this.boneObjs.get('hips');
@@ -376,7 +479,7 @@ export class Rig {
     const visit = (o: Object3D, parentQ: Quaternion): void => {
       const canon = this.objToCanon.get(o);
       let q: Quaternion;
-      const desired = canon === undefined ? undefined : out.quats.get(canon);
+      const desired = canon === undefined ? this.skirtRotation(o, out) : out.quats.get(canon);
       if (desired !== undefined) {
         o.quaternion.copy(parentQ.clone().invert().multiply(desired));
         q = desired;

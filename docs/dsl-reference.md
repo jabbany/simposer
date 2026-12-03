@@ -2,8 +2,9 @@
 
 This document is the complete reference for the Simposer scene language. It is
 written to be given to a language model that translates natural-language
-requests into commands. Everything listed here is accepted by the parser;
-anything not listed is rejected.
+requests into commands. Everything listed here is accepted by the parser.
+The parser also takes a few unlisted synonyms (such as `delete` for
+`remove`), but only the listed forms should be written.
 
 ## 1. Your task and output format
 
@@ -231,9 +232,13 @@ Section 6.6 explains definitions.
 ## 4. Figures and bodies
 
 **Models**: `human` (the default; a realistic body that follows every body
-parameter; `mannequin` is an alias), and `xbot`, `michelle`, `soldier`
-(stylized prototype models that follow only `height`). The app may list
-additional imported models.
+parameter; `mannequin` is an alias), and the rigged models listed in
+`public/models/manifest.json`, which follow only `height`: realistic people
+such as `woman_skirt`, `businessman` or `chef`, the `mannequiny` mannequin,
+the anime figures `anime_girl` and `anime_boy`, the low-poly
+`lowpoly_businessman`, `lowpoly_woman` and `lowpoly_king`, and the prototype
+models `xbot`, `michelle` and `soldier` (see [figures.md](figures.md); the
+language model prompt lists them all). Imported models are listed too.
 
 **Body presets**:
 
@@ -261,8 +266,8 @@ additional imported models.
 | `height` | meters |
 | `age` | years |
 | `femininity` | 0 male to 1 female |
-| `build` | weight, 0.8 (slim) to 1.4 (heavy) |
-| `muscle` | 0.7 to 1.4 |
+| `build` | weight, about 0.65 (slim) to 1.35 (heavy); values beyond change nothing more |
+| `muscle` | about 0.6 to 1.4 |
 | `bust`, `hip` | circumference in cm |
 | `waist` | circumference in cm (stored, not yet shown) |
 | `heads` | height in head lengths: 0 natural, about 6.5 anime, 3 chibi |
@@ -355,6 +360,8 @@ A pose is an expression. The simplest pose is a name: `stand`, `walk`,
 blend(<pose>, <pose>, <t>)               blend(walk, run, 0.5)
 mix(<pose>, <w>, <pose>, <w>, ...)       mix(stand, 1, crouch, 2)
 mirror(<pose>)                           mirror(wave)
+only(<pose>, <region>)                   only(wave, arms)
+layer(<pose>, <pose>, ...)               layer(kneel, only(wave, arms))
 ```
 
 Arguments are numbers, words (a pose name, a side, a hand shape, a body part,
@@ -369,7 +376,9 @@ through evenly spaced keys).
 ### 6.2 Whole-body poses
 
 Use these with `pose`, `add ... pose` and `add_crowd ... pose`. `phase` is the
-moment in a stride, 0 to 1; phase 0 is the left foot striking the ground.
+moment in a stride, 0 to 1; in `walk`, `run` and `sprint` and the poses
+built on them, phase 0 is the left foot striking the ground (in the
+sine-wave `gait` and `skate_stride` it strikes at about 0.22).
 Slots are marked `slot: region`.
 
 | Pose | Parameters | Description |
@@ -416,7 +425,7 @@ Slots are marked `slot: region`.
 | `exaggerated_cheer` | amount (default 1.3) | a cheer pushed past the pose, for a cartoon reference |
 
 Natural phrasings also work as pose names: `standing`, `idle` -> stand;
-`walking` -> walk; `running`, `jogging` -> run; `sprinting` -> sprint;
+`walking` -> walk; `running` -> run; `jogging` -> jog; `sprinting` -> sprint;
 `jumping` -> jump; `crouching` -> crouch; `squatting` -> squat; `kneeling` ->
 kneel; `sitting`, `sit` -> sit_chair; `lying`, `lie` -> lie_back; `pointing`
 -> point; `waving` -> wave; `t_pose` -> tpose; `a_pose` -> apose.
@@ -429,9 +438,9 @@ need `left`, `right` or `both`.
 | Region | Parts |
 | --- | --- |
 | arms | `relaxed_arms`, `crossed_arms` (folded across the chest), `fists_on_hips`, `phone_arms` (left relaxed, right holding a phone up), `wave_arms` (left relaxed, right waving), `ballet_arms_low`, `arm_swing(phase, mid, amp, elbow, hands)`, and one-arm parts `relaxed_arm(side)`, `arm_hang(side)`, `point_arm(side)`, `wave_arm(side)`, `phone_arm(side)`, `bag_arm(side)` |
-| feet | `flat_feet`, `tiptoe_feet(height)` (high on the balls of the feet), `heel_feet` (on the heels, toes up), `walk_feet(phase)`, `run_feet(phase)`, `sprint_feet(phase)`, `high_heel_feet(phase)`, `skate_feet(edge)` |
+| feet | `flat_feet`, `tiptoe_feet(height)` (high on the balls of the feet), `heel_feet` (on the heels, toes up), `walk_feet(phase)`, `rolling_feet(phase)` (the sine-wave gait's feet), `run_feet(phase)`, `sprint_feet(phase)`, `high_heel_feet(phase)`, `skate_feet(edge)` |
 | legs | `ballet_first`, `ballet_second`, `ballet_fifth`, and the stride legs `walk_leg(side, phase)`, `run_leg(side, phase)`, `sprint_leg(side, phase)` |
-| lower (legs and feet) | `stance(spread, feet)`, `relaxed_stance(feet)` |
+| lower (pelvis, legs and feet) | `stance(spread, feet)`, `relaxed_stance(feet)` |
 
 Two arm parts can be combined for one arms slot only inside a definition,
 since a slot takes one pose (see 6.6).
@@ -446,7 +455,7 @@ Atoms are the built-in poses. Each sets only the motions it is given.
 | `arm(side, ...)`, `elbow(side, ...)`, `wrist(side, ...)`, `leg(side, ...)`, `knee(side, ...)`, `ankle(side, ...)`, `toes(side, ...)` | a side, then motions by name: `arm(left, raise_forward = 90)`. A joint with one motion also takes a plain number: `knee(left, 40)` |
 | `hand(side, shape)` | `hand(right, fist)` |
 | `foot_roll(side, roll)` | how the foot stands: -1 on the heel (toes up), 0 flat, 1 high on the ball with the toes flat on the floor, 2 on the tips |
-| `foot_contact(side, roll)` | the same roll, without setting the ankle angle |
+| `foot_contact(side, roll)` | the same roll, without setting the ankle or toe angles |
 | `reach(effector, part)` | puts a hand or foot on a body part of the same figure: `reach(right_hand, chin)`. `reach(right_hand, none)` releases it |
 | `support(part, ...)` | what carries the body: `feet`, `knees`, `hands`, `seat`, `back`, `front`, or one side such as `left_knee`, `right_foot`. Optional `weight = <n>` |
 | `lift(height)` | raises the body above its supports, in meters (a jump) |
@@ -458,9 +467,10 @@ section 5.1, without the `left_`/`right_` prefix (`arm(left, swing_back = 20)`).
 Regions: `pelvis`, `torso`, `head`, `left_arm`, `right_arm`, `arms`,
 `left_hand`, `right_hand`, `hands`, `left_leg`, `right_leg`, `legs`,
 `left_foot`, `right_foot`, `feet`, `body`, `upper` (torso, head, arms),
-`lower` (pelvis, legs, feet), `all`. An arm region includes its hand. A leg
-region is the hip joint and knee. A foot region is the ankle, toes and foot
-roll.
+`lower` (pelvis, legs, feet), `all`. An arm region includes its hand and its
+reach. A leg region is the hip joint, the knee and the foot's reach. A foot
+region is the ankle, toes, foot roll and that foot's support. `body` holds
+the other supports and the lift.
 
 What a whole-body pose states with `support` decides how it is grounded:
 `seat` with `feet` sits on a seat if one is there; `seat` alone sits on the
@@ -476,6 +486,12 @@ floor; `feet` alone stands.
   toward neutral, use `rest(region)` as the other pose:
   `blend(cheer, rest(arms), 0.5)` lowers the arms halfway.
 - `mirror(p)` swaps left and right: `mirror(wave)` waves with the left hand.
+- `only(p, region)` keeps one body region of a pose; the rest of that region
+  is neutral. `layer(a, b, ...)` lays poses over each other, later ones
+  replacing what they set. Together they take a region from another pose
+  without defining anything: `layer(kneel, only(wave, arms))` kneels and
+  waves, `layer(walk(phase = 0.3), only(cheer, arms))` walks with the arms
+  raised.
 
 ### 6.6 Defining poses
 
@@ -501,7 +517,9 @@ end
   `define pose wave_left = mirror(wave)`.
 - Defining an existing name replaces it for this scene; `undefine pose
   <name>` restores the library version.
-- Names of atoms and functions cannot be used as pose names.
+- Names of atoms, combinators (`blend`, `mix`, `mirror`, `only`, `layer`),
+  functions, constants (`pi`, `tau`) and the words `end`, `override`,
+  `define`, `left`, `right`, `both` and `none` cannot be used as pose names.
 
 Example:
 

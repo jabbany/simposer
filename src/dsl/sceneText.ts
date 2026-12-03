@@ -14,6 +14,50 @@ import type { Figure, SceneDoc, TargetRef } from './types.ts';
 import { BODY_PARAM_NAMES, JOINTS, formatDofPhrase } from './vocab.ts';
 import type { Effector } from './vocab.ts';
 import { formatDefinition, formatPoseExpr, isDefineLine, readDefineBlock } from '../pose/lang/ast.ts';
+import type { PoseDef } from '../pose/lang/ast.ts';
+import { posesInExpr, referencedPoses } from '../pose/lang/explain.ts';
+import { libraryFor, personalPoseDefs } from '../pose/lang/library.ts';
+
+/**
+ * The user's own poses ("my poses") that a scene uses, directly or through
+ * other poses, and does not define itself; dependencies come first. Scene
+ * text carries copies of them so that it works without the user's library.
+ */
+export function personalPosesUsed(doc: SceneDoc): PoseDef[] {
+  const lib = libraryFor(doc.poses);
+  const used = new Set<string>();
+  for (const f of doc.figures) {
+    posesInExpr(lib, f.pose, used);
+  }
+  for (const d of doc.poses) {
+    for (const n of referencedPoses(lib, d)) {
+      used.add(n);
+    }
+  }
+  // follow what the used poses use, in dependency order
+  const out: PoseDef[] = [];
+  const done = new Set<string>();
+  const visit = (name: string): void => {
+    if (done.has(name)) {
+      return;
+    }
+    done.add(name);
+    const d = lib.get(name);
+    if (d === undefined) {
+      return;
+    }
+    for (const n of referencedPoses(lib, d)) {
+      visit(n);
+    }
+    if (lib.personalNames.has(d.name) && !lib.userNames.has(d.name)) {
+      out.push(d);
+    }
+  };
+  for (const n of used) {
+    visit(n);
+  }
+  return out;
+}
 
 function tgt(tg: TargetRef, self: string | null): string {
   if (self !== null && (tg.kind === 'part' || tg.kind === 'figure') && tg.figure === self) {
@@ -73,6 +117,17 @@ export function serializeScene(doc: SceneDoc): string {
   const l = doc.light;
   L.push(`light azimuth ${fmt(l.azimuth)} elevation ${fmt(l.elevation)} intensity ${fmt(l.intensity)} fill ${fmt(l.fill)}`);
   L.push('');
+  // poses from the user's own library that the scene uses, so the text
+  // works for anyone; when read back, copies that match the reader's own
+  // library are dropped again (parseScene)
+  const mine = personalPosesUsed(doc);
+  if (mine.length > 0) {
+    L.push('# poses from my library used in this scene');
+    for (const d of mine) {
+      L.push(...formatDefinition(d));
+      L.push('');
+    }
+  }
   // poses this scene defines or redefines, on top of the default library
   for (const d of doc.poses) {
     L.push(...formatDefinition(d));
@@ -233,5 +288,9 @@ export function parseScene(text: string, ctx: ApplyContext): SceneParseResult {
   if (res.errors.length > 0) {
     return { doc: null, errors: res.errors };
   }
+  // a definition identical to one of the user's own poses is a copy the text
+  // carries for other readers (see serializeScene), not a scene pose
+  const mine = new Map(personalPoseDefs().map((d) => [d.name, formatDefinition(d).join('\n')]));
+  res.doc.poses = res.doc.poses.filter((d) => mine.get(d.name) !== formatDefinition(d).join('\n'));
   return { doc: res.doc, errors: [] };
 }

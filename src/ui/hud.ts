@@ -14,21 +14,53 @@
 
 import { Vector2 } from 'three';
 import type { SceneDoc } from '../dsl/types.ts';
-import { poseName } from '../pose/lang/ast.ts';
+import { formatDefinition, formatPoseExpr, parsePoseExpr, poseName } from '../pose/lang/ast.ts';
+import { evaluatePose } from '../pose/lang/evaluate.ts';
 import { libraryFor } from '../pose/lang/library.ts';
 import type { Viewport } from '../render/viewport.ts';
 import { isEditable } from '../render/cameraController.ts';
+import { QUICK_KEY_COUNT } from '../app/quickPoses.ts';
+import type { QuickPose, QuickPoses } from '../app/quickPoses.ts';
 import { CameraRig } from './cameraRig.ts';
 import { h } from './dom.ts';
+import { PanelManager } from './panels.ts';
+import type { PanelSpec } from './panels.ts';
+import { bindPoseDrop, setPoseDrag } from './poseGallery.ts';
 
-export type Tab = 'figure' | 'camera' | 'scene' | 'settings';
+export type WindowId = 'figure' | 'poses' | 'camera' | 'scene' | 'settings';
+
+export const WINDOW_IDS: WindowId[] = ['figure', 'poses', 'camera', 'scene', 'settings'];
+
+const WINDOW_SPECS: PanelSpec[] = [
+  { id: 'figure', title: 'Figure', key: 'C', kind: 'window', place: { h: 'right', v: 'top', x: 330, y: 14 }, size: { w: 860, h: (vh) => vh - 130 }, shown: false },
+  { id: 'poses', title: 'Poses', key: 'L', kind: 'window', place: { h: 'center', v: 'top', x: 0, y: 56 }, size: { w: 1180, h: (vh) => Math.min(860, vh - 160) }, shown: false },
+  { id: 'camera', title: 'Camera', key: 'V', kind: 'window', place: { h: 'right', v: 'top', x: 350, y: 34 }, size: { w: 400, h: (vh) => vh - 150 }, shown: false },
+  { id: 'scene', title: 'Scene', key: 'J', kind: 'window', place: { h: 'right', v: 'top', x: 370, y: 54 }, size: { w: 520, h: (vh) => vh - 170 }, shown: false },
+  { id: 'settings', title: 'Settings', key: 'O', kind: 'window', place: { h: 'right', v: 'top', x: 390, y: 74 }, size: { w: 420, h: (vh) => vh - 190 }, shown: false },
+];
+
+/** The fixed HUD pieces, by element id. */
+const BOX_SPECS: [string, PanelSpec][] = [
+  ['target-frame', { id: 'target', title: 'Selected figure', kind: 'box', place: { h: 'left', v: 'top', x: 14, y: 14 }, shown: true }],
+  ['rig', { id: 'rig', title: 'Camera rig', kind: 'box', place: { h: 'right', v: 'top', x: 14, y: 14 }, shown: true }],
+  ['chat', { id: 'chat', title: 'Chat', kind: 'box', place: { h: 'left', v: 'bottom', x: 14, y: 104 }, shown: true }],
+  ['bottom-center', { id: 'actionbar', title: 'Action bar', kind: 'box', place: { h: 'center', v: 'bottom', x: 0, y: 14 }, shown: true }],
+  ['toolbar', { id: 'tools', title: 'Toolbar', kind: 'box', place: { h: 'center', v: 'top', x: 0, y: 14 }, shown: true }],
+  ['help', { id: 'help', title: 'Help', key: 'H', kind: 'box', place: { h: 'center', v: 'top', x: 0, y: 60 }, shown: false }],
+  ['panels-menu', { id: 'panels', title: 'Panels menu', key: 'M', kind: 'box', place: { h: 'center', v: 'top', x: 0, y: 60 }, shown: false }],
+];
 
 export interface HudHost {
   readonly viewport: Viewport;
   getDoc(): SceneDoc;
   getSelection(): { figure: string | null; part: string | null };
   select(figure: string | null, part: string | null): void;
-  applyPreset(preset: string): void;
+  /** pose the selected figure with a pose expression */
+  applyPose(pose: string): void;
+  getQuickPoses(): QuickPoses;
+  setQuickPose(index: number, qp: QuickPose | null): void;
+  /** open the Poses window on the list, optionally editing one quick key */
+  openPoseGallery(editKey: number | null): void;
   addFigureAt(x: number, z: number): void;
   grabMove(x: number, z: number): void;
   grabRotate(deg: number): void;
@@ -39,20 +71,21 @@ export interface HudHost {
   redo(): void;
   send(): Promise<void>;
   snapshot(): Promise<void>;
-  renderPanel(): void;
+  /** draw a window's content (when it opens, or when asked to) */
+  renderWindow(id: WindowId, force: boolean): void;
   /** called when switching between look and interact mode */
   onModeChange(interacting: boolean): void;
   status(message: string, isError: boolean): void;
 }
 
-interface Slot {
+/** A fixed action of the action bar, after the quick pose keys. */
+interface UtilitySlot {
   key: string;
   code: string;
   label: string;
-  preset?: string;
-  action?: () => void;
+  title: string;
+  action: () => void;
   needsTarget: boolean;
-  utility?: boolean;
 }
 
 const DEG = Math.PI / 180;
@@ -75,16 +108,18 @@ const CONTROLS: [string, string][] = [
   ['Wheel', 'zoom the lens (Alt + wheel: dolly)'],
   ['P', 'snapshot: save the framed view as an image'],
   ['Enter', 'describe a scene or change in plain words'],
-  ['1 - 9', 'pose the selected figure'],
+  ['1 - 9', 'pose the selected figure (choose the poses in the Poses window)'],
   ['N / G / F / Del', 'add a figure / move it / frame it / remove it'],
-  ['Tab', 'select the next figure'],
-  ['C V J O', 'figure, camera, script, settings windows'],
+  ['Tab', 'select the next figure (Shift+Tab: previous)'],
+  ['C L V J O', 'figure, poses, camera, scene, settings windows'],
+  ['M', 'panels menu: show, hide and reset panels'],
+  ['Alt + drag', 'move any panel (windows also move by their title bar and resize by their corner)'],
   ['Ctrl+Z', 'undo (Ctrl+Shift+Z redo)'],
   ['H', 'show or hide this help'],
 ];
 
 export class Hud {
-  tab: Tab | null = null;
+  readonly panels: PanelManager;
   private readonly host: HudHost;
   private readonly rig: CameraRig;
   private readonly canvas: HTMLCanvasElement;
@@ -103,11 +138,12 @@ export class Hud {
   private grabTimer = 0;
   private rigTimer = 0;
   private lastLookMove = 0;
-  private readonly slots: Slot[];
+  private readonly utilities: UtilitySlot[];
+  /** what the action bar was last drawn from, to redraw it only when that changes */
+  private barKey = '';
 
   private readonly prompt = $('prompt') as HTMLTextAreaElement;
   private readonly chat = $('chat');
-  private readonly windowEl = $('window');
   private readonly aimLabel = $('aim-label');
   private readonly crosshair = $('crosshair');
   private readonly hints = $('hints');
@@ -120,22 +156,38 @@ export class Hud {
     this.canvas = host.viewport.renderer.domElement;
     this.lockSupported = 'requestPointerLock' in HTMLElement.prototype && window.matchMedia('(pointer: fine)').matches;
     this.rig = new CameraRig(host);
-    this.slots = [
-      { key: '1', code: 'Digit1', label: 'Stand', preset: 'stand', needsTarget: true },
-      { key: '2', code: 'Digit2', label: 'Walk', preset: 'walk', needsTarget: true },
-      { key: '3', code: 'Digit3', label: 'Run', preset: 'run', needsTarget: true },
-      { key: '4', code: 'Digit4', label: 'Sit', preset: 'sit_chair', needsTarget: true },
-      { key: '5', code: 'Digit5', label: 'Crouch', preset: 'crouch', needsTarget: true },
-      { key: '6', code: 'Digit6', label: 'Kneel', preset: 'kneel', needsTarget: true },
-      { key: '7', code: 'Digit7', label: 'Point', preset: 'point', needsTarget: true },
-      { key: '8', code: 'Digit8', label: 'Wave', preset: 'wave', needsTarget: true },
-      { key: '9', code: 'Digit9', label: 'Arms crossed', preset: 'arms_crossed', needsTarget: true },
-      { key: 'N', code: 'KeyN', label: 'Add figure', action: () => this.addFigure(), needsTarget: false, utility: true },
-      { key: 'G', code: 'KeyG', label: 'Move', action: () => this.toggleGrab(), needsTarget: true, utility: true },
-      { key: 'F', code: 'KeyF', label: 'Frame', action: () => this.host.frameSelected(), needsTarget: true, utility: true },
-      { key: 'Del', code: 'Delete', label: 'Remove', action: () => this.host.deleteSelected(), needsTarget: true, utility: true },
+    this.utilities = [
+      { key: 'L', code: 'KeyL', label: 'Poses', title: 'Pose builder and library: every pose recipe, building and saving poses, and the poses on keys 1-9 (L)', action: () => this.toggleWindow('poses'), needsTarget: false },
+      { key: 'N', code: 'KeyN', label: 'Add figure', title: 'Add a figure where you aim (N)', action: () => this.addFigure(), needsTarget: false },
+      { key: 'G', code: 'KeyG', label: 'Move', title: 'Move the selected figure (G)', action: () => this.toggleGrab(), needsTarget: true },
+      { key: 'F', code: 'KeyF', label: 'Frame', title: 'Frame the selected figure (F)', action: () => this.host.frameSelected(), needsTarget: true },
+      { key: 'Del', code: 'Delete', label: 'Remove', title: 'Remove the selected figure (Del)', action: () => this.host.deleteSelected(), needsTarget: true },
     ];
     this.help.append(h('table', {}, ...CONTROLS.map(([k, v]) => h('tr', {}, h('td', {}, k), h('td', {}, v)))));
+    const interact = $('interact');
+    this.panels = new PanelManager(interact);
+    for (const [elId, spec] of BOX_SPECS) {
+      this.panels.addBox(spec, $(elId));
+    }
+    for (const spec of WINDOW_SPECS) {
+      this.panels.addWindow(spec);
+    }
+    this.panels.onToggle = (id, shown) => {
+      // keep the menu's checkboxes in step with the panels, and its copy in
+      // the Settings window
+      this.renderPanelsMenu();
+      if (id !== 'settings') {
+        this.host.renderWindow('settings', false);
+      }
+      if (shown) {
+        this.release();
+        if ((WINDOW_IDS as string[]).includes(id)) {
+          this.host.renderWindow(id as WindowId, true);
+        }
+      }
+      this.updateMode();
+    };
+    this.renderPanelsMenu();
     this.bind();
     this.renderActionBar();
     this.updateMode();
@@ -168,7 +220,8 @@ export class Hud {
     const was = this.captured;
     this.captured = document.pointerLockElement === this.canvas;
     if (this.captured) {
-      this.help.classList.add('hidden');
+      this.panels.hide('help');
+      this.panels.hide('panels');
       this.host.viewport.controller.releaseKeys();
     }
     this.intentionalRelease = false;
@@ -186,7 +239,6 @@ export class Hud {
 
   private updateMode(): void {
     document.body.classList.toggle('captured', this.captured);
-    document.body.classList.toggle('window-open', this.tab !== null);
     const sel = this.host.getSelection().figure;
     let text: string;
     if (this.grabbing) {
@@ -207,29 +259,33 @@ export class Hud {
 
   // ------------------------------------------------------------ windows and chat
 
-  openWindow(tab: Tab): void {
-    this.tab = tab;
-    this.windowEl.classList.remove('hidden');
-    for (const b of this.windowEl.querySelectorAll<HTMLButtonElement>('#tabs button')) {
-      b.classList.toggle('active', b.dataset['tab'] === tab);
+  /** Open a window (or bring it to the front) and draw it. */
+  openWindow(id: WindowId): void {
+    if (this.panels.isShown(id)) {
+      this.panels.bringToFront(id);
+      this.host.renderWindow(id, true);
+      return;
     }
-    this.release();
-    this.host.renderPanel();
-    this.updateMode();
+    this.panels.show(id);
   }
 
-  closeWindow(): void {
-    this.tab = null;
-    this.windowEl.classList.add('hidden');
-    this.updateMode();
+  isOpen(id: WindowId): boolean {
+    return this.panels.isShown(id);
   }
 
-  private toggleWindow(tab: Tab): void {
-    if (this.tab === tab) {
-      this.closeWindow();
-    } else {
-      this.openWindow(tab);
-    }
+  windowBody(id: WindowId): HTMLElement | undefined {
+    return this.panels.body(id);
+  }
+
+  private toggleWindow(id: WindowId): void {
+    this.panels.toggle(id);
+  }
+
+  private renderPanelsMenu(): void {
+    const el = $('panels-menu');
+    el.replaceChildren(
+      h('div', { class: 'panels-menu-head' }, h('b', {}, 'Panels'), h('button', { class: 'small', onclick: () => this.panels.hide('panels') }, 'Close')),
+      this.panels.menu());
   }
 
   openChat(): void {
@@ -246,10 +302,7 @@ export class Hud {
   }
 
   private toggleHelp(): void {
-    this.help.classList.toggle('hidden');
-    if (!this.help.classList.contains('hidden')) {
-      this.release();
-    }
+    this.panels.toggle('help');
   }
 
   // ------------------------------------------------------------ actions
@@ -262,14 +315,38 @@ export class Hud {
     return sel;
   }
 
-  private runSlot(s: Slot): void {
+  private runUtility(s: UtilitySlot): void {
     if (s.needsTarget && this.selectedOrWarn() === null) {
       return;
     }
-    if (s.preset !== undefined) {
-      this.host.applyPreset(s.preset);
-    } else {
-      s.action?.();
+    s.action();
+  }
+
+  /** Quick pose key `index` (0 for key 1): pose the figure, or choose a pose if the key is empty. */
+  private runQuickPose(index: number): void {
+    const qp = this.host.getQuickPoses()[index] ?? null;
+    if (qp === null) {
+      this.host.openPoseGallery(index);
+      return;
+    }
+    const problem = this.quickPoseProblem(qp);
+    if (problem !== null) {
+      this.host.status(`Key ${index + 1} (${qp.label}): ${problem}`, true);
+      return;
+    }
+    if (this.selectedOrWarn() === null) {
+      return;
+    }
+    this.host.applyPose(qp.pose);
+  }
+
+  /** Why a quick key's pose cannot be used in this scene, or null. */
+  private quickPoseProblem(qp: QuickPose): string | null {
+    try {
+      evaluatePose(libraryFor(this.host.getDoc().poses), parsePoseExpr(qp.pose));
+      return null;
+    } catch (e) {
+      return e instanceof Error ? e.message : String(e);
     }
   }
 
@@ -450,7 +527,7 @@ export class Hud {
       if (e.key === 'Control' && this.ctrlHeld) {
         this.ctrlHeld = false;
         const typing = isEditable(document.activeElement);
-        if (!this.overInteractive && !typing && this.tab === null && !this.chatActive) {
+        if (!this.overInteractive && !typing && this.panels.topWindow() === null && !this.chatActive) {
           this.requestCapture();
         }
         this.updateMode();
@@ -496,11 +573,10 @@ export class Hud {
     $('snapshot').addEventListener('click', () => void this.snapshot());
     $('look-btn').addEventListener('click', () => this.requestCapture());
     $('help-btn').addEventListener('click', () => this.toggleHelp());
-
-    for (const b of this.windowEl.querySelectorAll<HTMLButtonElement>('#tabs button')) {
-      b.addEventListener('click', () => this.openWindow((b.dataset['tab'] ?? 'figure') as Tab));
+    $('panels-btn').addEventListener('click', () => this.panels.toggle('panels'));
+    for (const b of document.querySelectorAll<HTMLButtonElement>('#toolbar [data-window]')) {
+      b.addEventListener('click', () => this.toggleWindow((b.dataset['window'] ?? 'figure') as WindowId));
     }
-    $('window-close').addEventListener('click', () => this.closeWindow());
   }
 
   private onKeyDown(e: KeyboardEvent): void {
@@ -538,10 +614,12 @@ export class Hud {
           this.grabbing = false;
           this.host.grabEnd(true);
           this.updateMode();
-        } else if (!this.help.classList.contains('hidden')) {
-          this.help.classList.add('hidden');
-        } else if (this.tab !== null) {
-          this.closeWindow();
+        } else if (this.panels.isShown('help')) {
+          this.panels.hide('help');
+        } else if (this.panels.isShown('panels')) {
+          this.panels.hide('panels');
+        } else if (this.panels.topWindow() !== null) {
+          this.panels.hide(this.panels.topWindow() ?? '');
         } else if (this.host.getSelection().figure !== null) {
           this.host.select(null, null);
         }
@@ -568,14 +646,23 @@ export class Hud {
       case 'KeyO':
         this.toggleWindow('settings');
         return;
+      case 'KeyM':
+        this.panels.toggle('panels');
+        return;
       case 'Backspace':
         this.host.deleteSelected();
         return;
       default: {
-        const s = this.slots.find((x) => x.code === e.code);
+        const digit = /^Digit([1-9])$/.exec(e.code);
+        if (digit !== null) {
+          e.preventDefault();
+          this.runQuickPose(Number(digit[1]) - 1);
+          return;
+        }
+        const s = this.utilities.find((x) => x.code === e.code);
         if (s !== undefined) {
           e.preventDefault();
-          this.runSlot(s);
+          this.runUtility(s);
         }
       }
     }
@@ -583,31 +670,79 @@ export class Hud {
 
   // ------------------------------------------------------------ rendering
 
+  /**
+   * The quick pose keys, from the host's configuration, then the utilities.
+   * A key accepts a pose dropped on it from the pose builder or another key.
+   */
   private renderActionBar(): void {
     const els: HTMLElement[] = [];
     const lib = libraryFor(this.host.getDoc().poses);
-    this.slots.forEach((s, i) => {
-      if (s.utility === true && this.slots[i - 1]?.utility !== true) {
-        els.push(h('div', { class: 'slot-sep' }));
+    const qps = this.host.getQuickPoses();
+    for (let i = 0; i < QUICK_KEY_COUNT; i++) {
+      const qp = qps[i] ?? null;
+      const key = String(i + 1);
+      let canonical = '';
+      let problem: string | null = null;
+      if (qp !== null) {
+        try {
+          const expr = parsePoseExpr(qp.pose);
+          evaluatePose(lib, expr);
+          canonical = formatPoseExpr(expr);
+        } catch (e) {
+          problem = e instanceof Error ? e.message : String(e);
+        }
       }
-      const desc = s.preset !== undefined ? lib.get(s.preset)?.description ?? s.label : s.label;
+      let title: string;
+      if (qp === null) {
+        title = `Key ${key} is empty: click to choose a pose, or drag one here from the Poses window (L)`;
+      } else if (problem !== null) {
+        title = `${qp.label}: ${qp.pose} (${key}) cannot be used in this scene: ${problem}`;
+      } else {
+        const desc = lib.get(qp.pose.trim())?.description ?? qp.pose;
+        title = `${qp.label}: ${desc} (${key}). Drag a pose here to replace it.`;
+      }
+      const btn = h('button', {
+        class: `slot${qp === null ? ' empty' : ''}${problem !== null ? ' invalid' : ''}`,
+        title,
+        'data-pose': canonical,
+        'data-needs-target': qp !== null && problem === null ? '1' : '0',
+        onclick: () => this.runQuickPose(i),
+      }, h('span', { class: 'k' }, key), qp?.label ?? '+');
+      if (qp !== null) {
+        setPoseDrag(btn, qp);
+      }
+      bindPoseDrop(btn, (dropped) => this.host.setQuickPose(i, dropped));
+      els.push(btn);
+    }
+    els.push(h('div', { class: 'slot-sep' }));
+    for (const s of this.utilities) {
       els.push(h('button', {
-        class: `slot${s.utility === true ? ' utility' : ''}`,
-        title: `${desc} (${s.key})`,
-        'data-preset': s.preset ?? '',
+        class: 'slot utility',
+        title: s.title,
+        'data-pose': '',
         'data-needs-target': s.needsTarget ? '1' : '0',
-        onclick: () => this.runSlot(s),
+        onclick: () => this.runUtility(s),
       }, h('span', { class: 'k' }, s.key), s.label));
-    });
+    }
     this.actionbar.replaceChildren(...els);
   }
 
-  /** Called by the app whenever the document or selection changes. */
+  /** Called by the app whenever the document, selection or quick keys change. */
   refresh(): void {
+    const doc = this.host.getDoc();
+    const key = `${JSON.stringify(this.host.getQuickPoses())}\n${doc.poses.map((d) => formatDefinition(d).join('\n')).join('\n')}`;
+    if (key !== this.barKey) {
+      this.barKey = key;
+      this.renderActionBar();
+    }
     const sel = this.host.getSelection().figure;
-    const fig = this.host.getDoc().figures.find((f) => f.id === sel);
+    const fig = doc.figures.find((f) => f.id === sel);
+    const current = fig === undefined ? '' : formatPoseExpr(fig.pose);
+    const name = fig === undefined ? '' : poseName(fig.pose);
     for (const el of this.actionbar.querySelectorAll<HTMLElement>('.slot')) {
-      el.classList.toggle('active', fig !== undefined && el.dataset['preset'] === poseName(fig.pose));
+      const pose = el.dataset['pose'] ?? '';
+      // a key with a bare pose name also lights up at another phase of that pose
+      el.classList.toggle('active', pose.length > 0 && (pose === current || (/^[a-z_][a-z0-9_]*$/.test(pose) && pose === name)));
     }
     this.updateMode();
   }

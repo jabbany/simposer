@@ -64,7 +64,12 @@ No language model is needed to try the app. Whatever is typed into the chat
 is applied directly; otherwise it goes to the language model. The app starts
 with the mouse free and panels shown; clicking the scene captures the mouse
 to look around, and `Esc` frees it again. The Scene window (`J`) has example
-scenes. To use natural language, choose a provider in
+scenes. The Poses window (`L`) is a pose builder: a library of every pose
+with rendered previews, a stage to build a pose from a base and sub-poses,
+and the recipe of each pose. Built poses can be saved to "my poses", kept in
+the browser for every scene, and put on the keys `1` to `9`. Every panel can
+be moved by dragging it with `Alt` held, and shown or hidden from the Panels
+menu (`M`). To use natural language, choose a provider in
 the Settings window (`O`): Ollama, any OpenAI-compatible server (LM Studio,
 llama.cpp, vLLM) or Anthropic.
 

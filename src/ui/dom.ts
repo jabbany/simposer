@@ -39,8 +39,6 @@ export interface SliderOpts {
   highlight?: boolean;
   format?: (v: number) => string;
   onInput: (v: number) => void;
-  onCommit?: (v: number) => void;
-  extra?: Node;
 }
 
 export function slider(o: SliderOpts): HTMLElement {
@@ -52,11 +50,7 @@ export function slider(o: SliderOpts): HTMLElement {
     val.textContent = fmt(v);
     o.onInput(v);
   });
-  input.addEventListener('change', () => o.onCommit?.(Number(input.value)));
   const label = h('label', { title: o.label }, o.label);
-  if (o.extra !== undefined) {
-    label.append(' ', o.extra);
-  }
   return h('div', { class: `field${o.highlight === true ? ' overridden' : ''}` }, label, input, val);
 }
 

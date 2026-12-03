@@ -59,11 +59,15 @@ function sidedDefs(side: 'left' | 'right'): LandmarkDef[] {
     { name: `${side}_foot`, bones: [`${k}_foot`], offset: toward(`${k}_toes`, 0.6, (r) => v(0, -r.ankleHeight[k] * 0.5, 0)), normal: v(0, 1, 0) },
     {
       name: `${side}_heel`, bones: [`${k}_foot`],
-      offset: (r) => v(0, -r.ankleHeight[k], -0.045 * s(r)), normal: BACK,
+      offset: (r) => r.soles.get(k)?.heel.clone() ?? v(0, -r.ankleHeight[k], -0.045 * s(r)), normal: BACK,
     },
     {
       name: `${side}_toes`, bones: [`${k}_toes`, `${k}_foot`],
       offset: (r, bone) => {
+        const sole = r.soles.get(k);
+        if (sole !== undefined && bone === `${k}_foot`) {
+          return sole.tip.clone();
+        }
         const end = r.ends.get(`${k}_toes_end`);
         if (end !== undefined && end.bone === bone) {
           return end.zeroOffset.clone();
@@ -72,12 +76,16 @@ function sidedDefs(side: 'left' | 'right'): LandmarkDef[] {
       },
       normal: FWD,
     },
-    // hidden sole points for grounding
+    // hidden sole points for grounding: the ball of the foot, under the toe
+    // joint, or for a foot without toes, measured on the sole (RigData.soles)
     {
-      name: `${side}_ball_sole`, bones: [`${k}_toes`], hidden: true, normal: null,
-      offset: (r) => {
+      name: `${side}_ball_sole`, bones: [`${k}_toes`, `${k}_foot`], hidden: true, normal: null,
+      offset: (r, bone) => {
         const toes = r.bones.get(`${k}_toes`);
-        return v(0, toes === undefined ? 0 : -toes.restPos.y, 0);
+        if (bone === `${k}_toes` && toes !== undefined) {
+          return v(0, -toes.restPos.y, 0);
+        }
+        return r.soles.get(k)?.ball.clone() ?? v(0, -r.ankleHeight[k], 0.08 * s(r));
       },
     },
   ];

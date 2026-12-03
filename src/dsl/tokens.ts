@@ -54,10 +54,6 @@ function findCommentStart(line: string): number {
   return -1;
 }
 
-export function isQuoted(tok: string): boolean {
-  return tok.startsWith('"');
-}
-
 export function unquote(tok: string): string {
   return tok.startsWith('"') ? tok.slice(1) : tok;
 }
@@ -224,7 +220,9 @@ export function parseFacing(t: Tokens): FacingSpec {
     t.next('toward');
     return { kind: 'toward', target: parseTarget(t) };
   }
-  if (w === 'away_from' || w === 'away') {
+  // `away_from <target>` and `away from <target>`; a bare `away` is the
+  // compass word for 180 below
+  if (w === 'away_from' || (w === 'away' && t.peekLower(1) === 'from')) {
     t.next('away_from');
     t.accept('from');
     return { kind: 'away', target: parseTarget(t) };
@@ -235,17 +233,6 @@ export function parseFacing(t: Tokens): FacingSpec {
     return { kind: 'angle', deg: named[w] ?? 0 };
   }
   return { kind: 'angle', deg: normDeg(t.number('a facing angle in degrees')) };
-}
-
-export function formatFacing(f: FacingSpec): string {
-  switch (f.kind) {
-    case 'angle':
-      return fmt(f.deg);
-    case 'toward':
-      return `toward ${formatTarget(f.target)}`;
-    case 'away':
-      return `away_from ${formatTarget(f.target)}`;
-  }
 }
 
 /** Normalize degrees to (-180, 180]. */

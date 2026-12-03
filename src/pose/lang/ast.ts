@@ -7,7 +7,9 @@
 //   primary:= NUMBER | '$' NAME | NAME ['(' [arg (',' arg)*] ')'] | '(' expr ')'
 //   arg    := NAME '=' expr | expr
 //
-//   define pose NAME ['(' param (',' param)* ')'] [STRING] ['=' expr]
+//   define pose NAME ['(' param (',' param)* ')'] [STRING] '=' expr
+//
+//   define pose NAME ['(' param (',' param)* ')'] [STRING]
 //     [override] expr
 //     ...
 //   end

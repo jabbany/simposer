@@ -31,8 +31,9 @@ implement them. The topic documents go deeper:
 `src/llm/translate.ts` sends the request to a language model with:
 
 - a system prompt that lists every command, joint, body part, pose and pose
-  part (`src/llm/prompt.ts`). The prompt is generated from the same tables the
-  parser uses, so it cannot describe syntax the parser rejects;
+  part (`src/llm/prompt.ts`). Its word lists are generated from the same
+  tables the parser uses, so they cannot name words the parser rejects (the
+  command syntax lines are written by hand);
 - the current scene as scene text;
 - the last three requests and the deltas they produced, so the model can
   resolve "make her look at him".
@@ -107,6 +108,15 @@ serializing, parsing and serializing again gives the same text. The Scene
 window in the app shows and edits this text, and the app saves it to
 `localStorage` after each change.
 
+Pose definitions come first. When the scene uses poses from the user's own
+library ("my poses", kept in the browser; see [interface.md](interface.md#my-poses)),
+the text carries copies of their definitions, dependencies first, under the
+comment `# poses from my library used in this scene`, so a shared scene works
+for a reader who does not have them. When scene text is read, a definition
+identical to one of the reader's own poses is dropped again, since that pose
+already supplies it; a different one stays as a scene definition and wins in
+that scene.
+
 Relations stay symbolic in the scene: `facing toward camera`,
 `look at runner.face` and `reach right_hand to bob.hand` are resolved when the
 scene is rendered, so they keep holding when figures move. Placement
@@ -116,9 +126,12 @@ command is applied.
 ## Poses
 
 A figure's pose is an expression in the pose language
-([pose-system.md](pose-system.md)). It is evaluated against a library: the
-default recipes in `src/pose/lang/library.ts`, plus whatever the scene defines
-with `define pose`. Evaluation yields joint angles, finger curls, reach goals
+([pose-system.md](pose-system.md)). It is evaluated against a library in
+three layers, later ones winning: the default recipes in
+`src/pose/lang/library.ts`, the user's own poses ("my poses"), and whatever
+the scene defines with `define pose`. Because my poses take part, applying a
+delta depends on them as well as on the scene; the scene text carries the
+ones it uses, which keeps a scene's look the same wherever it is opened. Evaluation yields joint angles, finger curls, reach goals
 and the parts that carry the body (supports). The figure's own edits are then
 laid over the result.
 
@@ -152,16 +165,23 @@ delta of each request.
 ## Modules
 
 ```
-src/dsl/        vocabulary, tokenizer, delta parser, applier, scene text
-src/pose/lang/  pose language: syntax, channels, evaluation, default library
+src/dsl/        vocabulary, tokenizer, delta parser, applier, scene text,
+                placement geometry
+src/pose/lang/  pose language: syntax, channels, evaluation, default library,
+                composing poses, recipe explanations, remixes
 src/pose/       landmarks (named body points) and the solver
-src/rig/        canonical skeleton, bone-name mapping, rig normalization,
+src/rig/        canonical skeleton, bone-name mapping, model preparation
+                (bind pose, hierarchy, skirt bones), rig normalization,
                 MakeHuman figure, model catalog, contact correction
-src/render/     viewport, camera controller, materials, skinning, ground and props
+src/render/     viewport, offscreen pose previews, camera controller, materials,
+                skinning, ground and props
 src/llm/        provider interface and implementations, prompt, translation loop
-src/app/        app controller, undo history, example scripts
-src/ui/         HUD (modes, hotkeys, windows), camera rig diagram, DOM helpers
-tools/          scripts that fetch and pack the MakeHuman data
+src/app/        app controller, undo history, example scripts, quick pose keys,
+                my poses, browser storage
+src/ui/         HUD (modes, hotkeys), movable panels and windows, figure
+                library, pose builder, camera rig diagram, DOM helpers
+tools/          scripts that fetch and pack the MakeHuman data, and one that
+                strips textures from bundled models
 public/         PWA manifest, service worker, icons, models
 ```
 
@@ -181,5 +201,5 @@ cache and the old one is deleted. Pages are fetched network-first so updates arr
 served from the cache first. Requests to other origins, such as language model
 APIs, bypass it. The human figure loads from a compact kit, a pair of files
 generated from CC0 MakeHuman data (see [figures.md](figures.md)).
-A `.glb` model dropped onto the app is kept in IndexedDB (see
+A `.glb`, `.vrm` or `.fbx` model dropped onto the app is kept in IndexedDB (see
 [figures.md](figures.md)).

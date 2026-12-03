@@ -5,7 +5,6 @@
 // and palms facing the thighs. Pose DOFs are rotations away from that pose.
 
 export const FINGERS = ['thumb', 'index', 'middle', 'ring', 'pinky'] as const;
-export type FingerName = (typeof FINGERS)[number];
 
 export type SideKey = 'l' | 'r';
 
@@ -18,7 +17,10 @@ export type ZeroMode =
 
 export interface CanonBoneDef {
   name: string;
-  /** canonical child used to measure the bone direction (first one present wins) */
+  /**
+   * canonical child used to measure the bone direction (first one present
+   * wins); read only for 'dir' bones, an 'inherit' bone's list is informative
+   */
   aim: string[];
   zero: ZeroMode;
 }
@@ -61,5 +63,3 @@ export const CANON_BY_NAME = new Map(CANON_BONES.map((b) => [b.name, b]));
 
 /** Reference points that are not posed but used for directions and sizes. */
 export const CANON_ENDS = ['head_end', 'l_hand_end', 'r_hand_end', 'l_toes_end', 'r_toes_end', ...(['l', 'r'] as const).flatMap((s) => FINGERS.map((f) => `${s}_${f}_end`))];
-
-export const ALL_CANON_NAMES = [...CANON_BONES.map((b) => b.name), ...CANON_ENDS];

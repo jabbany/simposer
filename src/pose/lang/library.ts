@@ -563,7 +563,7 @@ define pose exaggerated_cheer(amount = 1.3) "a cheer pushed past the pose, for a
 
 /** Words accepted for pose names (natural phrasing -> pose). */
 export const POSE_ALIASES: Record<string, string> = {
-  standing: 'stand', idle: 'stand', walking: 'walk', running: 'run', jog: 'run', jogging: 'run', sprinting: 'sprint',
+  standing: 'stand', idle: 'stand', walking: 'walk', running: 'run', jogging: 'jog', sprinting: 'sprint',
   jumping: 'jump', crouching: 'crouch', squatting: 'squat', kneeling: 'kneel', sitting: 'sit_chair', sit: 'sit_chair',
   lying: 'lie_back', lie: 'lie_back', pointing: 'point', waving: 'wave', t_pose: 'tpose', a_pose: 'apose',
 };
@@ -589,6 +589,31 @@ export function parsePoseLibrary(text: string): PoseDef[] {
   return defs;
 }
 
+let sections: Map<string, string> | null = null;
+
+/**
+ * The section of the default library text each built-in recipe is written
+ * in (`standing`, `moving`, `low`, ...), from its `# ---- name` headings.
+ */
+export function defaultPoseSections(): Map<string, string> {
+  if (sections === null) {
+    sections = new Map();
+    let current = '';
+    for (const line of DEFAULT_LIBRARY_TEXT.split(/\r?\n/)) {
+      const head = /^#\s*-{4,}\s*(.+?)\s*$/.exec(line);
+      if (head !== null) {
+        current = head[1] ?? '';
+        continue;
+      }
+      const def = /^define\s+pose\s+([a-z_][a-z0-9_]*)/i.exec(line);
+      if (def !== null) {
+        sections.set((def[1] ?? '').toLowerCase(), current);
+      }
+    }
+  }
+  return sections;
+}
+
 let defaults: PoseDef[] | null = null;
 
 /** The built-in recipes, parsed once. */
@@ -599,9 +624,24 @@ export function defaultPoseDefs(): PoseDef[] {
   return defaults;
 }
 
-/** The library for a scene: default recipes, then the scene's own definitions. */
+// The user's own poses ("my poses"), kept by the app in the browser and
+// shared by every scene. Scenes that use them carry copies of their
+// definitions in their text (see sceneText.ts), so a shared scene does not
+// depend on the reader's library.
+let personal: PoseDef[] = [];
+
+/** Replace the user's own poses (the app loads and saves them). */
+export function setPersonalPoseDefs(defs: PoseDef[]): void {
+  personal = [...defs];
+}
+
+export function personalPoseDefs(): PoseDef[] {
+  return personal;
+}
+
+/** The library for a scene: default recipes, the user's own poses, then the scene's definitions. */
 export function libraryFor(user: PoseDef[]): PoseLibrary {
-  return new PoseLibrary(defaultPoseDefs(), user, POSE_ALIASES);
+  return new PoseLibrary(defaultPoseDefs(), user, POSE_ALIASES, personal);
 }
 
 /**

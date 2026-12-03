@@ -6,6 +6,11 @@ export interface Example {
   delta: string;
   /** apply to an empty scene instead of the current one */
   fresh: boolean;
+  /**
+   * A refinement of another example's scene: when the current scene has no
+   * figure of this name, that example (by label) is run first.
+   */
+  refines?: { figure: string; example: string };
 }
 
 export const EXAMPLES: Example[] = [
@@ -25,9 +30,13 @@ camera lens 40mm`,
     label: 'Refine: hand covers face',
     request: 'raise her right hand to cover her face',
     fresh: false,
+    refines: { figure: 'runner', example: 'Running against the crowd' },
+    // the camera comes in on her right side, where no passer-by stands in the way
     delta: `reach runner right_hand to self.face
 hand runner right flat
-set runner head nod_down 10`,
+set runner head nod_down 10
+camera orbit runner.face azimuth -35 elevation 5 distance 2.2
+camera lens 50mm`,
   },
   {
     label: 'Two people talking',

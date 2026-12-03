@@ -110,7 +110,7 @@ export interface SolveInput {
   /** pose sits on a seat when one is available */
   sit?: boolean;
   support?: Support;
-  /** correction from measuring the deformed mesh (see Viewport.solveFigure) */
+  /** correction from measuring the deformed mesh (see solveOnRig in src/rig/posing.ts) */
   groundBias?: number;
   /**
    * per-foot correction: height of the foot's sole landmarks above the floor
@@ -138,9 +138,10 @@ export interface SolveOutput {
   /** which skin regions should touch which height, for mesh-based correction */
   contact: { sets: ContactSet[]; targetY: number } | null;
   /**
-   * feet placed onto the floor by leg IK, for per-foot correction; weight is
-   * the plant weight (1 planted, towards 0 lifting off). Standing feet (in a
-   * gait, possibly part lifted) are corrected by their sole-to-skin offset,
+   * feet the solver places on or over the floor, for per-foot correction; weight is
+   * the plant weight (1 planted, towards 0 lifting off, 0 airborne). Standing
+   * feet (every free foot of a standing or gait pose, airborne ones included)
+   * are corrected by their sole-to-skin offset,
    * resting feet (seated, kneeling, lying) by their measured gap.
    */
   restingFeet: { foot: Side; targetY: number; weight: number; standing: boolean }[];
@@ -366,7 +367,11 @@ function orientHand(st: PoseState, side: Side, n: Vector3): void {
   st.fk();
 }
 
-/** Height of a ground mode's contact points; reaching limbs are skipped. */
+/**
+ * Height of a ground mode's contact points; reaching limbs are skipped. If
+ * that leaves nothing (both feet reaching in 'feet' mode), the lowest of all
+ * landmarks is used, skipped ones included, so the body is still grounded.
+ */
 function lowestOf(st: PoseState, mode: GroundMode, skip: Set<string>): number {
   let minY = Infinity;
   const consider = (name: string): void => {
@@ -423,9 +428,10 @@ function levelAngle(s: Vector3, a: Vector3): number {
 }
 
 /**
- * Plant feet that touch the support: a foot standing on its sole is turned
- * flat; a foot on its ball with the heel up (toe-off, crouch) keeps the heel
- * up but bends the toes flat onto the surface.
+ * Plant resting feet (seated, kneeling, lying) that touch the support: a foot
+ * on its sole is turned flat; a foot on its ball with the heel up keeps the
+ * heel up but bends the toes flat onto the surface. Standing and gait feet
+ * are planted by plantStandingFeet instead.
  */
 function plantFeet(st: PoseState, floorY: number, skip: Set<string>): void {
   for (const k of ['l', 'r'] as const) {
@@ -516,15 +522,37 @@ function shiftFoot(st: PoseState, k: Side, dy: number): void {
 // 2. its target is the animated (FK) foot blended by that weight with the
 //    planted foot (sole flat, or toes flat when the heel is up, on the floor);
 // 3. the pelvis offset is computed from those targets: as low as the most
-//    demanding planted leg needs to reach its target at its animated length;
-// 4. then each leg is solved to its target by two-bone IK.
+//    demanding planted leg needs to reach its target, after using its
+//    allowed extra reach (MAX_EXTENSION_RATIO), each weighted by its pelvis
+//    weight (PELVIS_RANGE for landing and toe-off feet);
+// 4. then each leg is solved to its target by two-bone IK, no further than
+//    its allowed reach.
 // Every step is continuous in the animated pose, so the result changes
-// continuously with the gait phase. A leg is never straightened beyond its
-// animated extension, which avoids the knee "pop" of two-bone IK near full
+// continuously with the gait phase. A leg is stretched beyond its animated
+// extension by at most half of what remains to full extension
+// (MAX_EXTENSION_RATIO), which avoids the knee "pop" of two-bone IK near full
 // extension (the knee moves with the square root of the remaining length).
 
 /** Feet this high or more above the floor are not planted at all. */
 const PLANT_RANGE = 0.05;
+/**
+ * A gait foot that is landing (heel first) or at toe-off pulls the pelvis
+ * down only when this close to the floor; it is still drawn toward the floor
+ * by its leg (over PLANT_RANGE) but cannot reach until it comes this close.
+ * Unreal's foot placement likewise sets the pelvis height from the planted
+ * feet only (PelvisHeightMode AllPlantedFeet). Over the whole plant range, a
+ * foot hovering before it lands, or lifting after toe-off, dragged the pelvis
+ * down a centimetre or more, bending the nearly straight stance knee by 10
+ * to 15 degrees. Other feet keep the whole plant range, so a stance whose
+ * animated leg falls a few millimetres short still plants both feet.
+ */
+const PELVIS_RANGE = 0.01;
+/**
+ * Plant range of a foot whose ball pivot is at its limit (toe-off): it can no
+ * longer stay down by raising its heel, so it lets go of the floor quickly
+ * instead of the leg straightening to hold it there.
+ */
+const TOE_OFF_RANGE = 0.01;
 /** Heel lift where a planted foot changes from sole-flat to on-the-ball. */
 const HEEL_FLAT = 0.04;
 const HEEL_BALL = 0.1;
@@ -534,22 +562,26 @@ function smoothstep(a: number, b: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
-/** Plant weight of a foot at height h above the floor (h <= 0: planted). */
-function plantWeight(h: number): number {
-  return 1 - smoothstep(0, PLANT_RANGE, h);
-}
 
 interface FootPlan {
   k: Side;
   /** plant weight (position) */
   w: number;
+  /** pelvis weight: how much the foot may pull the pelvis down (PELVIS_RANGE) */
+  wp: number;
   /** orientation weight: how far the foot has turned toward the floor */
   wo: number;
   /** animated ankle, character space, before the pelvis offset */
   animAnkle: Vector3;
   /** ankle of the fully planted foot (sole on the floor), character space */
   plantedAnkle: Vector3;
-  /** animated hip-to-ankle distance: the leg is not stretched beyond it */
+  /** animated hip-to-ankle distance */
+  animLength: number;
+  /**
+   * hip-to-ankle distance the leg may reach for its planted target before
+   * the pelvis has to come down: the animated distance plus a share of what
+   * is left to full extension (MAX_EXTENSION_RATIO)
+   */
   length: number;
   /** blended foot world rotation and toes local rotation */
   footRot: Quaternion;
@@ -557,20 +589,22 @@ interface FootPlan {
 }
 
 /**
- * Target for one foot: orientation blended between animated and planted
- * (sole flat for a low heel, toes bent flat for a raised one), ankle lowered
- * or raised by the weighted amount that puts the sole on targetY. Leaves the
- * leg as animated.
- */
-/**
  * Toes lie on the floor as they do when standing flat: the toe line (toe
  * joint to tip) keeps its standing pitch while the heel rises. Blended in as
- * the foot comes onto its ball (roll 0 to 0.25).
+ * the foot comes onto its ball (roll 0 to 0.25), from the toes' animated
+ * rotation `animToes`: the blend is partial, so it must start from the same
+ * rotation every time, or applying it twice (orientPlanted, then the ball
+ * pivot) would flatten the toes further than once.
  */
-function flattenToes(st: PoseState, k: Side, roll: number): void {
+function flattenToes(st: PoseState, k: Side, roll: number, animToes: Quaternion): void {
   const toesBone = `${k}_toes`;
+  if (!st.has(toesBone)) {
+    return;
+  }
+  st.L.set(toesBone, animToes.clone());
+  st.fk();
   const tip = st.landmark(`${footSide(k)}_toes`)?.pos;
-  if (!st.has(toesBone) || tip === undefined) {
+  if (tip === undefined) {
     return;
   }
   const taxis = new Vector3(1, 0, 0).applyQuaternion(st.rotOf(toesBone)).normalize();
@@ -640,9 +674,10 @@ function orientPlanted(st: PoseState, k: Side, roll: number | undefined): void {
     const axis = new Vector3(1, 0, 0).applyQuaternion(st.rotOf(foot)).normalize();
     const heading = floorHeading(axis);
     const sole = heading.clone().multiplyScalar(Math.cos(pitch * DEG)).addScaledVector(UP, -Math.sin(pitch * DEG));
+    const animToes = hasToes ? st.local(toesBone).clone() : null;
     turnBone(st, foot, axis, signedAngleAbout(ball.clone().sub(heel), sole, axis));
-    if (hasToes) {
-      flattenToes(st, k, roll);
+    if (animToes !== null) {
+      flattenToes(st, k, roll, animToes);
     }
   } else if (heel !== undefined && ball !== undefined) {
     const onBall = smoothstep(HEEL_FLAT, HEEL_BALL, heel.y - ball.y);
@@ -679,6 +714,19 @@ function plantedLowest(st: PoseState, k: Side, roll: number | undefined): number
 const ORIENT_RANGE = 0.15;
 
 /**
+ * Share of a leg's remaining length to full extension that it may stretch
+ * beyond its animated length to reach its planted target, before the pelvis
+ * is lowered (Unreal's foot placement has the same setting,
+ * MaxExtensionRatio). Without it, a foot a few centimetres up, still partly
+ * planted (a trailing foot past toe-off, a foot about to land), pulled the
+ * pelvis down, and the nearly straight stance leg took that up with a large
+ * knee bend (the knee moves fast near full extension). A bent leg gets room
+ * to reach; a nearly straight one gets almost none, so no leg is driven to
+ * full extension, where two-bone IK makes the knee jump.
+ */
+const MAX_EXTENSION_RATIO = 0.5;
+
+/**
  * Steepest a foot on its ball pivots before it leaves the floor (toe-off;
  * about 50-60 degrees in walking). Steeper, the ball barely moves as the
  * heel rises and the pivot would swing the foot abruptly.
@@ -686,16 +734,21 @@ const ORIENT_RANGE = 0.15;
 const MAX_BALL_PITCH = 55 * DEG;
 
 /**
- * Ball pivot (foot-roll rigs; the forefoot rocker of gait): a foot that is on
- * its ball and held above the floor by the leg lets its heel rise further
+ * Ball pivot (like the foot-roll control of animation rigs; the forefoot
+ * rocker of gait): a foot with a declared roll that is on its ball and held
+ * above the floor by the leg lets its heel rise further
  * about the ankle, keeping the toes flat, until the ball reaches the floor or
  * the foot is as steep as it gets. Toe-off then follows from the leg lifting
  * the foot, not from a fixed timing. Continuous in the foot's height.
+ *
+ * Returns how far the pivot is at its limit (0 to 1, continuous), scaled by
+ * its strength: a foot at the limit cannot stay on the floor by pivoting any
+ * more, so its plant weight fades over TOE_OFF_RANGE instead of PLANT_RANGE.
  */
-function ballPivot(st: PoseState, k: Side, targetY: number, roll: number): void {
+function ballPivot(st: PoseState, k: Side, targetY: number, roll: number, animToes: Quaternion | null): number {
   const strength = smoothstep(0.05, 0.3, roll);
   if (strength <= 0 || footLowest(st, k) - targetY <= 0) {
-    return;
+    return 0;
   }
   const side = footSide(k);
   const foot = `${k}_foot`;
@@ -703,12 +756,12 @@ function ballPivot(st: PoseState, k: Side, targetY: number, roll: number): void 
   const heel = st.landmark(`${side}_heel`)?.pos;
   const ball = st.landmark(`${side}_ball_sole`)?.pos;
   if (heel === undefined || ball === undefined) {
-    return;
+    return 0;
   }
   const pitchNow = Math.atan2(heel.y - ball.y, Math.hypot(ball.x - heel.x, ball.z - heel.z));
   const maxExtra = Math.max(0, MAX_BALL_PITCH - pitchNow);
   if (maxExtra <= 0) {
-    return;
+    return strength;
   }
   const axis = new Vector3(1, 0, 0).applyQuaternion(st.rotOf(foot)).normalize();
   const footLocal = st.local(foot).clone();
@@ -720,7 +773,9 @@ function ballPivot(st: PoseState, k: Side, targetY: number, roll: number): void 
     }
     st.fk();
     turnBone(st, foot, axis, e);
-    flattenToes(st, k, roll);
+    if (animToes !== null) {
+      flattenToes(st, k, roll, animToes);
+    }
     return footLowest(st, k) - targetY;
   };
   // the lowest sole point comes down as the heel rises: bisect for contact
@@ -739,9 +794,17 @@ function ballPivot(st: PoseState, k: Side, targetY: number, roll: number): void 
     }
   }
   tryExtra(strength * lo);
+  // the share of the available pivot the contact needs, near 1: at the limit
+  return strength * smoothstep(0.85, 1, lo / maxExtra);
 }
 
-function planFoot(st: PoseState, k: Side, targetY: number, roll: number | undefined): FootPlan {
+/**
+ * Target for one foot: orientation blended between animated and planted
+ * (the declared roll's pitch, or sole flat for a low heel and toes bent flat
+ * for a raised one), ankle lowered or raised by the weighted amount that puts
+ * the sole on targetY. Leaves the leg as animated.
+ */
+function planFoot(st: PoseState, k: Side, targetY: number, roll: number | undefined, hipFlex: number): FootPlan {
   const foot = `${k}_foot`;
   const toesBone = `${k}_toes`;
   const hasToes = st.has(toesBone);
@@ -749,18 +812,38 @@ function planFoot(st: PoseState, k: Side, targetY: number, roll: number | undefi
   const animFootRot = st.rotOf(foot).clone();
   const animToesLocal = hasToes ? st.local(toesBone).clone() : null;
   const ankle = st.posOf(foot).clone();
-  const length = ankle.distanceTo(st.posOf(`${k}_thigh`));
-
+  const animLength = ankle.distanceTo(st.posOf(`${k}_thigh`));
+  const fullLength = (st.rig.bones.get(`${k}_shin`)?.zeroOffset.length() ?? 0) + (st.rig.bones.get(foot)?.zeroOffset.length() ?? 0);
+  // how far the animated foot is behind the hip: a gait foot toes off well
+  // behind it, while a foot standing on tiptoe is under it
+  const fwd = new Vector3(0, 0, 1).applyQuaternion(st.rotOf('hips'));
+  fwd.y = 0;
+  const behind = fwd.lengthSq() < 1e-8 ? 0 : st.posOf(`${k}_thigh`).clone().sub(ankle).dot(fwd.normalize());
+  const s = st.rig.height / 1.75;
+  const trailing = smoothstep(0.1 * s, 0.2 * s, behind);
   orientPlanted(st, k, roll);
+  let toeOff = 0;
   if (roll !== undefined && roll > 0) {
-    ballPivot(st, k, targetY, roll);
+    toeOff = trailing * ballPivot(st, k, targetY, roll, animToesLocal);
   }
+  // a foot at its toe-off limit gets no extra reach: it leaves the floor
+  // with its animated leg rather than the knee straightening to hold it
+  const length = animLength + (1 - toeOff) * MAX_EXTENSION_RATIO * Math.max(0, fullLength - animLength);
   const lift = targetY - footLowest(st, k);
   // weights from the height the planted sole would have: position plants
-  // over PLANT_RANGE, orientation turns toward the floor over ORIENT_RANGE
+  // over PLANT_RANGE (TOE_OFF_RANGE for a foot whose ball pivot is at its
+  // limit), orientation turns toward the floor over ORIENT_RANGE
   const h = -lift;
-  const w = plantWeight(h);
+  const w = 1 - smoothstep(0, PLANT_RANGE + toeOff * (TOE_OFF_RANGE - PLANT_RANGE), h);
   const wo = 1 - smoothstep(0, ORIENT_RANGE, h);
+  // a gait foot coming down heel first (negative roll, thigh raised forward)
+  // or at toe-off pulls the pelvis only once it is close; any other foot (a
+  // stance whose animated leg falls a little short, standing on the heels)
+  // pulls it over the whole plant range. The thigh is raised forward through
+  // the whole end of a swing, so this gate does not change near the floor.
+  const landing = roll === undefined ? 0 : smoothstep(0, 0.3, -roll) * smoothstep(10, 20, hipFlex);
+  const narrow = Math.max(landing, toeOff);
+  const wp = 1 - smoothstep(0, PLANT_RANGE + narrow * (PELVIS_RANGE - PLANT_RANGE), h);
   const plantedFootRot = st.rotOf(foot).clone();
   const plantedToesLocal = hasToes ? st.local(toesBone).clone() : null;
 
@@ -773,9 +856,11 @@ function planFoot(st: PoseState, k: Side, targetY: number, roll: number | undefi
   return {
     k,
     w,
+    wp,
     wo,
     animAnkle: ankle,
     plantedAnkle: ankle.clone().add(new Vector3(0, lift, 0)),
+    animLength,
     length,
     footRot: animFootRot.clone().slerp(plantedFootRot, wo),
     toesLocal: animToesLocal === null || plantedToesLocal === null ? null : animToesLocal.clone().slerp(plantedToesLocal, wo),
@@ -792,23 +877,28 @@ function pelvisDropFor(hip: Vector3, ankle: Vector3, length: number): number {
 
 /**
  * Standing, walking, running: ground contact for both feet, continuous in
- * the pose. Returns the feet that carry some weight.
+ * the pose. Returns every free foot with its plant weight (0 when airborne).
  */
-function plantStandingFeet(st: PoseState, floorY: number, free: Side[], footBias: { l: number; r: number } | undefined, rolls: Partial<Record<Side, number>>): SolveOutput['restingFeet'] {
+function plantStandingFeet(st: PoseState, floorY: number, free: Side[], footBias: { l: number; r: number } | undefined, rolls: Partial<Record<Side, number>>, hipFlex: Record<Side, number>): SolveOutput['restingFeet'] {
   if (free.length === 0) {
     return [];
   }
   // 1-2. targets
   const plans: FootPlan[] = [];
   for (const k of free) {
-    plans.push(planFoot(st, k, floorY + (footBias?.[k] ?? 0), rolls[k]));
+    plans.push(planFoot(st, k, floorY + (footBias?.[k] ?? 0), rolls[k], hipFlex[k]));
   }
-  // 3. pelvis offset: the most demanding foot, each scaled by its weight
-  // (a lifting foot lets the pelvis rise back gradually)
+  // 3. pelvis offset: the most demanding foot, each scaled by its pelvis
+  // weight (a lifting foot lets the pelvis rise back gradually). A leg that
+  // reaches its planted target at its animated length asks for what it did
+  // before (the pelvis may rise); one that cannot uses its extra reach to
+  // ask for less drop, but never to lift the pelvis
   let drop = -Infinity;
   for (const p of plans) {
-    const need = p.w * pelvisDropFor(st.posOf(`${p.k}_thigh`), p.plantedAnkle, p.length);
-    drop = Math.max(drop, need);
+    const hip = st.posOf(`${p.k}_thigh`);
+    const atAnimated = pelvisDropFor(hip, p.plantedAnkle, p.animLength);
+    const need = atAnimated <= 0 ? atAnimated : Math.max(0, pelvisDropFor(hip, p.plantedAnkle, p.length));
+    drop = Math.max(drop, p.wp * need);
   }
   if (!Number.isFinite(drop)) {
     drop = 0;
@@ -824,6 +914,14 @@ function plantStandingFeet(st: PoseState, floorY: number, free: Side[], footBias
     if (p.w > 0) {
       const carried = p.animAnkle.clone().sub(new Vector3(0, drop, 0));
       const target = carried.lerp(p.plantedAnkle, p.w);
+      // no further than the allowed extension: a foot the leg cannot bring
+      // down yet stays a little above the floor on a bent knee, rather than
+      // locking the knee straight
+      const hip = st.posOf(`${p.k}_thigh`);
+      const reach = target.clone().sub(hip);
+      if (reach.length() > p.length) {
+        target.copy(hip).addScaledVector(reach.normalize(), p.length);
+      }
       solveTwoBone(st, `${p.k}_thigh`, `${p.k}_shin`, `${p.k}_foot`, target, kneePole(st, p.k), 1, MAX_KNEE);
     }
     if (p.wo > 0) {
@@ -842,9 +940,10 @@ function plantStandingFeet(st: PoseState, floorY: number, free: Side[], footBias
       st.setWorld(`${p.k}_foot`, rotNow);
       st.fk();
     }
-    if (p.w > 0) {
-      resting.push({ foot: p.k, targetY: floorY, weight: p.w, standing: true });
-    }
+    // every free foot is reported, airborne ones with weight 0: the caller
+    // measures each foot's sole-to-skin offset continuously, so the offset
+    // does not vanish the moment a lifting foot's weight reaches 0
+    resting.push({ foot: p.k, targetY: floorY, weight: p.w, standing: true });
   }
   return resting;
 }
@@ -1104,7 +1203,9 @@ function collisionPairs(kind: 'arm' | 'leg'): [string, string][] {
 /**
  * Push a limb away along `dir` by `amount` at `point`. Free limbs rotate at
  * the shoulder/hip; limbs that must keep their end in place (reaches, planted
- * feet) swivel about the shoulder-wrist / hip-ankle axis instead.
+ * feet) swivel about the shoulder-wrist / hip-ankle axis instead. A locked
+ * leg hit at the shin or foot (crossed feet) slides its foot apart along the
+ * floor instead, by up to 5 cm per push.
  */
 function pushLimb(st: PoseState, limb: Limb, point: Vector3, dir: Vector3, amount: number, locked: boolean, segment?: string): void {
   const root = limb.kind === 'arm' ? `${limb.side}_upperarm` : `${limb.side}_thigh`;
@@ -1157,10 +1258,76 @@ function pushLimb(st: PoseState, limb: Limb, point: Vector3, dir: Vector3, amoun
   st.fk();
 }
 
-function resolveCollisions(st: PoseState, kind: 'arm' | 'leg', locked: (l: Limb) => boolean, exempt: Set<string> = new Set()): void {
+const COLLISION_MARGIN = 0.004; // skin compresses a little where limbs touch
+
+const restOverlapCache = new WeakMap<RigData, Map<string, number>>();
+
+/**
+ * How far each pair of collision shapes already overlaps in the zero pose
+ * (standing straight, arms down). Shapes are measured from the skin, so loose
+ * clothing (baggy trousers, a tool belt) can make them touch at rest; that
+ * much contact is allowed, and a pair pushes only when it comes closer than
+ * it is at rest. Physics engines do the same for ragdolls: Unreal's physics
+ * asset tool disables collision between bodies that overlap in the reference
+ * pose. Here the pair keeps colliding past that point, so a thigh folded up
+ * still stops at the belly.
+ *
+ * Only leg pairs: hanging arms overlap the trunk at rest on most bodies,
+ * and allowing that would let crossed arms sink into a heavy belly.
+ */
+function restOverlaps(rig: RigData): Map<string, number> {
+  const cached = restOverlapCache.get(rig);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const st = new PoseState(rig);
+  st.fk();
+  const out = new Map<string, number>();
+  for (const kind of ['leg'] as const) {
+    for (const [m, o] of collisionPairs(kind)) {
+      const A = capsuleOf(st, m);
+      const B = capsuleOf(st, o);
+      if (A === null || B === null) {
+        continue;
+      }
+      const { pa, pb } = closestSegments(A.a, A.b, B.a, B.b);
+      const overlap = A.r + B.r - COLLISION_MARGIN - pa.distanceTo(pb);
+      if (overlap > 0) {
+        out.set(`${m}|${o}`, overlap);
+      }
+    }
+  }
+  restOverlapCache.set(rig, out);
+  return out;
+}
+
+/** A push shared between a free push (turning at the root) and a pinned one, by `pin`. */
+function pushBlended(st: PoseState, limb: Limb, point: Vector3, dir: Vector3, amount: number, pin: number, segment: string): void {
+  if (amount <= 0) {
+    return;
+  }
+  if (pin < 1) {
+    pushLimb(st, limb, point, dir, amount * (1 - pin), false, segment);
+  }
+  if (pin > 0) {
+    pushLimb(st, limb, point, dir, amount * pin, true, segment);
+  }
+}
+
+/**
+ * Push colliding limbs apart. `pin` says how firmly each limb's end is held
+ * in place, 0 (free) to 1 (pinned): a reach, or a foot on the floor. Two
+ * limbs of the same kind share the push by how free each is, so a swinging
+ * leg goes around a planted one, and two planted feet move apart equally.
+ * Each limb's push is blended between turning it at its root (free) and
+ * swivelling or sliding it (pinned), so the result changes continuously as a
+ * foot lands or lifts.
+ */
+function resolveCollisions(st: PoseState, kind: 'arm' | 'leg', pin: (l: Limb) => number, exempt: Set<string> = new Set()): void {
   // exempt segments touch the body on purpose (a hand on the chin or thigh)
   const pairs = collisionPairs(kind).filter(([m, o]) => !exempt.has(m) && !exempt.has(o));
-  const margin = 0.004; // skin compresses a little where limbs touch
+  const margin = COLLISION_MARGIN;
+  const allowance = restOverlaps(st.rig);
   for (let iter = 0; iter < 8; iter++) {
     let worst = 0;
     for (const [m, o] of pairs) {
@@ -1172,7 +1339,7 @@ function resolveCollisions(st: PoseState, kind: 'arm' | 'leg', locked: (l: Limb)
       const { pa, pb } = closestSegments(A.a, A.b, B.a, B.b);
       const sep = pa.clone().sub(pb);
       const dist = sep.length();
-      const pen = A.r + B.r - margin - dist;
+      const pen = A.r + B.r - margin - dist - (allowance.get(`${m}|${o}`) ?? 0);
       if (pen <= 0) {
         continue;
       }
@@ -1189,10 +1356,16 @@ function resolveCollisions(st: PoseState, kind: 'arm' | 'leg', locked: (l: Limb)
       worst = Math.max(worst, pen);
       const dir = dist > 1e-6 ? sep.multiplyScalar(1 / dist) : new Vector3(0, 0, 1);
       const both = lb !== null && lb.kind === la.kind && lb.side !== la.side;
-      const share = both ? 0.5 : 1;
-      pushLimb(st, la, pa, dir, pen * share * 0.8, locked(la), m);
+      const pinA = pin(la);
       if (both && lb !== null) {
-        pushLimb(st, lb, pb, dir.clone().negate(), pen * share * 0.8, locked(lb), o);
+        const pinB = pin(lb);
+        const freeA = 1 - pinA;
+        const freeB = 1 - pinB;
+        const shareA = freeA + freeB < 1e-6 ? 0.5 : freeA / (freeA + freeB);
+        pushBlended(st, la, pa, dir, pen * shareA * 0.8, pinA, m);
+        pushBlended(st, lb, pb, dir.clone().negate(), pen * (1 - shareA) * 0.8, pinB, o);
+      } else {
+        pushBlended(st, la, pa, dir, pen * 0.8, pinA, m);
       }
     }
     if (worst < 0.002) {
@@ -1210,6 +1383,7 @@ export function solvePose(input: SolveInput): SolveOutput {
   const seated = input.sit === true && input.support?.seatY !== null && input.support?.seatY !== undefined;
   const mode: GroundMode = seated ? 'seat' : input.ground;
   const targetY = seated ? (input.support?.seatY ?? floorY) : floorY;
+  // 1. local rotations from the pose's joint angles
   setLocalRotations(st, input.dofs);
   st.fk();
 
@@ -1230,7 +1404,7 @@ export function solvePose(input: SolveInput): SolveOutput {
     }
   }
 
-  // 1. foot reaches (foot on a step, kicking a ball)
+  // 2. foot reaches (foot on a step, kicking a ball)
   for (const k of ['l', 'r'] as const) {
     const t = input.reaches[k === 'l' ? 'left_foot' : 'right_foot'];
     const tgt = t === undefined ? null : resolveReach(st, t);
@@ -1246,7 +1420,7 @@ export function solvePose(input: SolveInput): SolveOutput {
     solveTwoBone(st, `${k}_thigh`, `${k}_shin`, `${k}_foot`, ankleTarget, pole, 1, MAX_KNEE);
   }
 
-  // 2. grounding on the support (floor, box top, or seat). Standing feet are
+  // 3. grounding on the support (floor, box top, or seat). Standing feet are
   // measured as they will be planted (declared roll, or sole/toes flat), so
   // a foot the animation points into the floor does not sink the body.
   const freeFeet = (['l', 'r'] as const).filter((k) => !reachingFeet.includes(k));
@@ -1267,25 +1441,33 @@ export function solvePose(input: SolveInput): SolveOutput {
   };
   ground();
 
-  // sitting (on a seat or on the floor): feet come to rest on the floor, not
-  // through it, keeping each knee's direction
-  // sitting on a seat: feet reach down to the floor first
+  // sitting on a seat: feet reach down to the floor first, keeping each
+  // knee's direction
   if (seated) {
     for (const k of freeFeet) {
       shiftFoot(st, k, floorY - footLowest(st, k));
     }
   }
 
-  // 3. legs: self-collision, then feet placed on the support
-  const legLocked = (l: Limb): boolean => reachingFeet.includes(l.side) || (mode === 'feet' && l.kind === 'leg');
+  // 4. legs: self-collision, then feet placed on the support
+  // a reaching foot is pinned; in a standing or walking pose, a foot is
+  // pinned by how close to the floor it would be when planted (over the
+  // plant range), so a swinging leg is free to go around a planted one
+  const legPin = new Map<Side, number>();
+  for (const k of ['l', 'r'] as const) {
+    const planted = mode === 'feet' && freeFeet.includes(k)
+      ? 1 - smoothstep(0, PLANT_RANGE, plantedLowest(st, k, rolls[k]) - (floorY + (input.footBias?.[k] ?? 0)))
+      : 0;
+    legPin.set(k, reachingFeet.includes(k) ? 1 : planted);
+  }
   if (input.collisions !== false) {
-    resolveCollisions(st, 'leg', legLocked);
+    resolveCollisions(st, 'leg', (l) => legPin.get(l.side) ?? 0);
   }
   let restingFeet: SolveOutput['restingFeet'] = [];
   if (mode === 'feet') {
     // standing, walking, running: weighted planting, continuous in the pose;
     // a lifted body (a run's flight, a jump) unplants its feet by their height
-    restingFeet = plantStandingFeet(st, floorY, freeFeet, input.footBias, rolls);
+    restingFeet = plantStandingFeet(st, floorY, freeFeet, input.footBias, rolls, { l: dof(input.dofs, 'left_leg.raise_forward'), r: dof(input.dofs, 'right_leg.raise_forward') });
   } else if (input.lift === 0) {
     // seated, kneeling, lying, floor sitting: static poses. Feet within reach
     // of the surface rest on it: soles are levelled (or on the ball with bent
@@ -1318,7 +1500,7 @@ export function solvePose(input: SolveInput): SolveOutput {
     }
   }
 
-  // 4. hand reaches, palm placed on the target surface
+  // 5. hand reaches, palm placed on the target surface
   for (const k of ['l', 'r'] as const) {
     const t = input.reaches[k === 'l' ? 'left_hand' : 'right_hand'];
     if (t === undefined) {
@@ -1372,16 +1554,16 @@ export function solvePose(input: SolveInput): SolveOutput {
     }
   }
 
-  // 5. arms: self-collision (reaching arms swivel so the hand stays on target)
+  // 6. arms: self-collision (reaching arms swivel so the hand stays on target)
   if (input.collisions !== false) {
-    const armLocked = (l: Limb): boolean => input.reaches[l.side === 'l' ? 'left_hand' : 'right_hand'] !== undefined;
+    const armPin = (l: Limb): number => (input.reaches[l.side === 'l' ? 'left_hand' : 'right_hand'] !== undefined ? 1 : 0);
     const exempt = new Set<string>();
     for (const k of ['l', 'r'] as const) {
       if (input.reaches[k === 'l' ? 'left_hand' : 'right_hand'] !== undefined) {
         exempt.add(`${k}_hand`);
       }
     }
-    resolveCollisions(st, 'arm', armLocked, exempt);
+    resolveCollisions(st, 'arm', armPin, exempt);
     // the swivel kept the wrist; re-seat the palm on the target from the new
     // elbow position, keeping the elbow where the swivel put it
     for (const k of ['l', 'r'] as const) {
@@ -1402,7 +1584,7 @@ export function solvePose(input: SolveInput): SolveOutput {
     }
   }
 
-  // 6. look-at overrides the head DOFs
+  // 7. look-at overrides the head DOFs
   if (input.look !== null && st.has('head')) {
     const base = st.has('neck') ? (input.rig.bones.get('neck')?.parent ?? 'hips') : (input.rig.bones.get('head')?.parent ?? 'hips');
     const eyes = st.landmark('eyes')?.pos ?? st.posOf('head');
@@ -1433,7 +1615,7 @@ export function solvePose(input: SolveInput): SolveOutput {
   let contact: SolveOutput['contact'] = null;
   if (input.lift === 0) {
     const free = (['l', 'r'] as const).filter((k) => !reachingFeet.includes(k));
-    if (mode === 'feet' && free.length > 0 && restingFeet.length === 0) {
+    if (mode === 'feet' && free.length > 0 && !restingFeet.some((f) => f.weight > 0)) {
       contact = { sets: free.map((k): ContactSet => `${k}_foot`), targetY };
     } else if (mode === 'seat' && seated) {
       contact = { sets: ['seat'], targetY };

@@ -79,11 +79,6 @@ export class History {
     this.past.push(e);
     return e.after;
   }
-
-  clear(): void {
-    this.past = [];
-    this.future = [];
-  }
 }
 
 /** When coalescing, later commands replace earlier ones with the same head. */

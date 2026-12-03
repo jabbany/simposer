@@ -49,30 +49,26 @@
           </section>
 
           <div id="bottom-center">
-            <div id="actionbar" aria-label="Actions"></div>
+            <div id="actionbar" aria-label="Actions" data-grip-host></div>
             <div id="hints"></div>
           </div>
 
-          <div id="top-right-tools">
+          <div id="toolbar">
             <button id="snapshot" class="primary" title="Save the framed view as an image (P)">Snapshot <kbd>P</kbd></button>
             <button id="look-btn" title="Capture the mouse and look around (or click the scene)">Look <kbd>Click</kbd></button>
+            <span class="tool-sep"></span>
+            <button data-window="figure" title="Figure window (C)">Figure <kbd>C</kbd></button>
+            <button data-window="poses" title="Pose builder and library (L)">Poses <kbd>L</kbd></button>
+            <button data-window="camera" title="Camera window (V)">Camera <kbd>V</kbd></button>
+            <button data-window="scene" title="Scene window (J): the scene as text, and example scenes">Scene <kbd>J</kbd></button>
+            <button data-window="settings" title="Settings (O)">Settings <kbd>O</kbd></button>
+            <span class="tool-sep"></span>
+            <button id="panels-btn" title="Show, hide and reset panels (M). Hold Alt and drag a panel to move it.">Panels <kbd>M</kbd></button>
             <button id="help-btn" title="Keyboard and mouse controls (H)">Help <kbd>H</kbd></button>
           </div>
 
           <section id="help" class="hud-box hidden" aria-label="Controls"></section>
-
-          <section id="window" class="hud-window hidden" aria-label="Panel">
-            <header>
-              <nav id="tabs" role="tablist">
-                <button role="tab" data-tab="figure">Figure <kbd>C</kbd></button>
-                <button role="tab" data-tab="camera">Camera <kbd>V</kbd></button>
-                <button role="tab" data-tab="scene">Script <kbd>J</kbd></button>
-                <button role="tab" data-tab="settings">Settings <kbd>O</kbd></button>
-              </nav>
-              <button id="window-close" class="small" title="Close (Esc)">Close</button>
-            </header>
-            <div id="panel"></div>
-          </section>
+          <section id="panels-menu" class="hud-box hidden" aria-label="Panels"></section>
         </div>
       </div>
     </div>

@@ -5,32 +5,45 @@ import { applyCommands } from '../dsl/apply.ts';
 import type { ApplyContext } from '../dsl/apply.ts';
 import { parseDelta } from '../dsl/commands.ts';
 import { bodyParams, facingDeg, headingTo } from '../dsl/geometry.ts';
-import { parseScene, serializeScene } from '../dsl/sceneText.ts';
+import { parseScene, personalPosesUsed, serializeScene } from '../dsl/sceneText.ts';
 import { fmt, normDeg } from '../dsl/tokens.ts';
 import { emptyScene } from '../dsl/types.ts';
 import type { Figure, SceneDoc } from '../dsl/types.ts';
 import {
-  BODY_PRESETS, GROUND_KINDS, HAND_SHAPES, JOINTS, RENDER_STYLES,
+  GROUND_KINDS, HAND_SHAPES, JOINTS, RENDER_STYLES,
 } from '../dsl/vocab.ts';
 import type { BodyParams } from '../dsl/vocab.ts';
 import { LlmError, PROVIDER_DEFAULTS, makeProvider } from '../llm/providers.ts';
 import type { ProviderKind, ProviderSettings } from '../llm/providers.ts';
 import { translate, validateDelta } from '../llm/translate.ts';
-import { formatPoseExpr, poseArgNumber, poseName } from '../pose/lang/ast.ts';
-import type { PoseExpr } from '../pose/lang/ast.ts';
-import { libraryFor, wholeBodyPoses } from '../pose/lang/library.ts';
+import { formatDefinition, formatPoseExpr, poseArgNumber, poseName } from '../pose/lang/ast.ts';
+import type { PoseDef, PoseExpr } from '../pose/lang/ast.ts';
+import { referencedPoses } from '../pose/lang/explain.ts';
+import { defaultPoseDefs, libraryFor, personalPoseDefs, wholeBodyPoses } from '../pose/lang/library.ts';
 import { composePose } from '../pose/lang/compose.ts';
 import type { ComposedPose } from '../pose/lang/compose.ts';
 import { handShapeOf } from '../pose/lang/channels.ts';
+import { decomposeRemix, isPlainRemix } from '../pose/lang/remix.ts';
+import { MODEL_FILE_RE, creditText } from '../rig/catalog.ts';
 import type { Catalog } from '../rig/catalog.ts';
 import type { CameraPose } from '../render/cameraController.ts';
+import { PoseRenderer } from '../render/poseRenderer.ts';
 import { Viewport } from '../render/viewport.ts';
 import { checkbox, h, selectField, slider } from '../ui/dom.ts';
-import { Hud } from '../ui/hud.ts';
-import type { HudHost } from '../ui/hud.ts';
+import { Hud, WINDOW_IDS } from '../ui/hud.ts';
+import type { HudHost, WindowId } from '../ui/hud.ts';
+import { PoseGallery } from '../ui/poseGallery.ts';
+import { FigureWindow } from '../ui/figureWindow.ts';
+import type { LibraryItem } from '../ui/figureWindow.ts';
+import { Vector2 } from 'three';
 import { EXAMPLES } from './examples.ts';
+import type { Example } from './examples.ts';
 import { History } from './history.ts';
 import type { EntrySource } from './history.ts';
+import { addPersonalPoses, importPersonalPoses, loadPersonalPoses, personalUsers, removePersonalPose } from './personalPoses.ts';
+import { defaultQuickPoses, loadQuickPoses, saveQuickPoses } from './quickPoses.ts';
+import type { QuickPose, QuickPoses } from './quickPoses.ts';
+import { lsGet, lsSet } from './storage.ts';
 
 type HorizonMode = 'off' | 'interact' | 'always';
 
@@ -51,22 +64,6 @@ interface TransientEntry {
 
 const LS_SCENE = 'simposer.scene';
 const LS_SETTINGS = 'simposer.settings';
-
-function lsGet(key: string): string | null {
-  try {
-    return localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
-
-function lsSet(key: string, value: string): void {
-  try {
-    localStorage.setItem(key, value);
-  } catch {
-    // storage unavailable (private mode); persistence is a convenience only
-  }
-}
 
 function loadSettings(): Settings {
   const base: Settings = { provider: { ...PROVIDER_DEFAULTS.none, apiKey: '' }, showNames: true, showParts: false, showThirds: true, horizon: 'interact' };
@@ -107,10 +104,12 @@ export class App implements HudHost {
   private grabKey: string | null = null;
   private grabCount = 0;
   private entryTimes = new Map<number, number>();
+  private quickPoses: QuickPoses = loadQuickPoses();
+  private readonly gallery: PoseGallery;
+  private readonly figureWindow: FigureWindow;
 
   private readonly promptEl = $('prompt') as HTMLTextAreaElement;
   private readonly logEl = $('chat-log');
-  private readonly panelEl = $('panel');
   private readonly statusEl = $('status');
   private readonly targetEl = $('target-frame');
 
@@ -125,10 +124,55 @@ export class App implements HudHost {
       onFrame: (dt) => hudRef?.onFrame(dt),
     });
     this.viewport.setOverlay({ names: this.settings.showNames, parts: this.settings.showParts, thirds: this.settings.showThirds, horizon: this.settings.horizon });
+    // my poses must be loaded before any scene that uses them is read
+    const poseProblems = loadPersonalPoses();
+    this.gallery = new PoseGallery({
+      renderer: new PoseRenderer(catalog),
+      getDoc: () => this.doc,
+      selectedFigure: () => this.fig(this.selected ?? ''),
+      poseSelected: (pose) => {
+        if (this.selected === null) {
+          return ['no figure is selected'];
+        }
+        return this.commit(`pose ${this.selected} ${pose}`, 'ui', `${this.selected}: ${pose}`, { skip: ['poses'] });
+      },
+      runDelta: (delta, desc) => this.commit(delta, 'ui', desc),
+      getQuickPoses: () => this.getQuickPoses(),
+      setQuickPose: (i, qp) => this.setQuickPose(i, qp),
+      resetQuickPoses: () => {
+        this.quickPoses = defaultQuickPoses();
+        saveQuickPoses(this.quickPoses);
+        this.hud.refresh();
+        this.renderPanel();
+      },
+      savePersonal: (defs) => this.savePersonal(defs),
+      removePersonal: (name) => this.removePersonal(name),
+      importPersonal: (text) => this.importPersonal(text),
+      download: (text, name) => this.downloadText(text, name),
+      rerender: () => this.renderWindow('poses', true),
+      status: (m, err) => this.status(m, err),
+    });
+    this.figureWindow = new FigureWindow({
+      catalog,
+      renderer: new PoseRenderer(catalog),
+      getDoc: () => this.doc,
+      selectedFigure: () => this.fig(this.selected ?? ''),
+      selectFigure: (id) => this.select(id, null),
+      renderControls: (el) => this.renderFigureControls(el),
+      replaceFigure: (id, item) => this.replaceFigure(id, item),
+      addFigure: (item) => this.addLibraryFigure(item),
+      pickModelFile: () => this.pickModelFile(),
+      removeModel: (id) => {
+        void this.catalog.removeImported(id).then(() => this.renderPanel());
+      },
+    });
     this.hud = new Hud(this);
     hudRef = this.hud;
     this.bindFileDrop();
     this.restore();
+    if (poseProblems.length > 0) {
+      this.status(`Some of my poses were left out: ${poseProblems.join('; ')}`, true);
+    }
   }
 
   // ------------------------------------------------------------------ core
@@ -168,7 +212,8 @@ export class App implements HudHost {
     }
   }
 
-  private setDoc(doc: SceneDoc, opts: { keepPanel?: boolean } = {}): void {
+  /** `skip`: windows not to draw again ('all' for none), e.g. the one whose slider made the change */
+  private setDoc(doc: SceneDoc, opts: { skip?: WindowId[] | 'all' } = {}): void {
     this.doc = doc;
     if (this.selected !== null && !doc.figures.some((f) => f.id === this.selected)) {
       this.selected = null;
@@ -183,13 +228,18 @@ export class App implements HudHost {
     this.renderLog();
     this.renderTarget();
     this.hud.refresh();
-    if (opts.keepPanel !== true) {
-      this.renderPanel();
+    if (opts.skip !== 'all') {
+      this.renderWindows(opts.skip ?? [], false);
+    }
+    // a figure window that keeps its controls (its own slider is being
+    // dragged) still shows the change in its preview
+    if (this.hud.isOpen('figure') && (opts.skip === 'all' || (opts.skip ?? []).includes('figure'))) {
+      this.figureWindow.update();
     }
   }
 
   /** Parse, validate and apply a delta. Returns error strings (empty on success). */
-  commit(delta: string, source: EntrySource, request: string, opts: { coalesceKey?: string; attempts?: number; keepPanel?: boolean; fresh?: boolean } = {}): string[] {
+  commit(delta: string, source: EntrySource, request: string, opts: { coalesceKey?: string; attempts?: number; skip?: WindowId[] | 'all'; fresh?: boolean } = {}): string[] {
     const parsed = parseDelta(delta);
     if (parsed.errors.length > 0) {
       return parsed.errors.map((e) => `line ${e.line}: ${e.message}`);
@@ -209,15 +259,34 @@ export class App implements HudHost {
       this.selectedPart = null;
       this.viewport.select(this.selected);
     }
-    this.setDoc(res.doc, { keepPanel: opts.keepPanel });
+    this.setDoc(res.doc, { skip: opts.skip });
     return [];
   }
 
-  private runExample(delta: string, request: string, fresh: boolean): void {
+  private runExample(delta: string, request: string, fresh: boolean): boolean {
     const errs = this.commit(delta, 'example', request, { fresh });
     if (errs.length > 0) {
       this.status(`example failed: ${errs.join('; ')}`, true);
+      return false;
     }
+    return true;
+  }
+
+  /**
+   * Run an example scene. A refinement of another example's scene first
+   * builds that scene when the figure it refines is missing, as its own undo
+   * step, so the refinement works from any scene.
+   */
+  private runExampleScene(ex: Example): void {
+    const r = ex.refines;
+    if (r !== undefined && !this.doc.figures.some((f) => f.id === r.figure)) {
+      const base = EXAMPLES.find((e) => e.label === r.example);
+      if (base === undefined || !this.runExample(base.delta, base.request, base.fresh)) {
+        return;
+      }
+      this.status(`Built "${base.label}" first, the scene this example refines.`, false);
+    }
+    this.runExample(ex.delta, ex.request, ex.fresh);
   }
 
   undo(): void {
@@ -264,26 +333,143 @@ export class App implements HudHost {
     this.viewport.select(fig);
     this.renderTarget();
     this.hud.refresh();
-    if (changed && this.hud.tab === 'figure') {
+    if (changed) {
       this.renderPanel();
     }
   }
 
   private uiCommit(delta: string, desc: string, coalesceKey?: string): void {
-    const errs = this.commit(delta, 'ui', desc, { coalesceKey, keepPanel: this.hud.tab !== 'figure' });
+    const errs = this.commit(delta, 'ui', desc, { coalesceKey });
     if (errs.length > 0) {
       this.status(errs.join('; '), true);
     }
   }
 
-  applyPreset(preset: string): void {
+  applyPose(pose: string): void {
     if (this.selected === null) {
       return;
     }
-    this.uiCommit(`pose ${this.selected} ${preset}`, `${this.selected}: ${preset.replace(/_/g, ' ')}`);
+    this.uiCommit(`pose ${this.selected} ${pose}`, `${this.selected}: ${pose.replace(/_/g, ' ')}`);
+  }
+
+  getQuickPoses(): QuickPoses {
+    return this.quickPoses;
+  }
+
+  setQuickPose(index: number, qp: QuickPose | null): void {
+    if (!Number.isInteger(index) || index < 0 || index >= this.quickPoses.length) {
+      return;
+    }
+    this.quickPoses = this.quickPoses.map((q, i) => (i === index ? qp : q));
+    saveQuickPoses(this.quickPoses);
+    this.hud.refresh();
+    this.renderPanel();
+    if (qp !== null) {
+      this.status(`Key ${index + 1} now poses "${qp.label}".`, false);
+    }
+  }
+
+  openPoseGallery(editKey: number | null): void {
+    this.gallery.editKey(editKey);
+    this.hud.openWindow('poses');
+  }
+
+  // ------------------------------------------------------------------ my poses
+
+  /** After my poses change: figures using them re-pose, and the scene text carries the new versions. */
+  private personalChanged(): void {
+    this.viewport.setDoc(this.doc);
+    lsSet(LS_SCENE, serializeScene(this.doc));
+    this.hud.refresh();
+    this.renderPanel();
+  }
+
+  /**
+   * Add poses to my poses. Scene poses they are built on come along, since
+   * my poses must work in every scene.
+   */
+  private savePersonal(defs: PoseDef[]): string[] {
+    const lib = libraryFor(this.doc.poses);
+    const names = new Set(defs.map((d) => d.name));
+    const extra: PoseDef[] = [];
+    const visit = (d: PoseDef): void => {
+      for (const n of referencedPoses(lib, d)) {
+        const sd = lib.get(n);
+        if (sd !== undefined && lib.userNames.has(n) && !names.has(n)) {
+          names.add(n);
+          visit(sd);
+          extra.push(sd);
+        }
+      }
+    };
+    defs.forEach(visit);
+    const errs = addPersonalPoses([...extra, ...defs]);
+    if (errs.length > 0) {
+      return errs;
+    }
+    if (extra.length > 0) {
+      this.status(`Also added ${extra.map((d) => d.name).join(', ')} from this scene to my poses, since the new pose uses them.`, false);
+    }
+    this.personalChanged();
+    return [];
+  }
+
+  /** Remove a pose from my poses; a scene that uses it keeps a copy of its own. */
+  private removePersonal(name: string): string[] {
+    const def = personalPoseDefs().find((d) => d.name === name);
+    if (def === undefined) {
+      return [`${name} is not in my poses`];
+    }
+    // refuse before changing the scene, so a refused removal changes nothing
+    const users = personalUsers(name);
+    if (users.length > 0) {
+      return [`${name} is used by ${users.join(', ')} in my poses; remove those first`];
+    }
+    const builtIn = defaultPoseDefs().some((d) => d.name === name);
+    if (!builtIn && personalPosesUsed(this.doc).some((d) => d.name === name)) {
+      const errs = this.commit(formatDefinition(def).join('\n'), 'ui', `kept pose ${name} in this scene`);
+      if (errs.length > 0) {
+        return errs;
+      }
+      this.status(`${name} was removed from my poses; this scene uses it, so it keeps its own copy.`, false);
+    }
+    const err = removePersonalPose(name);
+    if (err !== null) {
+      return [err];
+    }
+    this.personalChanged();
+    return [];
+  }
+
+  private importPersonal(text: string): string[] {
+    const r = importPersonalPoses(text);
+    const parts: string[] = [];
+    if (r.added.length > 0) {
+      parts.push(`added ${r.added.join(', ')}`);
+    }
+    if (r.replaced.length > 0) {
+      parts.push(`replaced ${r.replaced.join(', ')}`);
+    }
+    if (parts.length > 0) {
+      this.personalChanged();
+      this.status(`My poses: ${parts.join('; ')}.${r.errors.length > 0 ? ` Left out: ${r.errors.join('; ')}` : ''}`, r.errors.length > 0);
+      return [];
+    }
+    return r.errors.length > 0 ? r.errors : ['the file has no pose definitions'];
   }
 
   addFigureAt(x: number, z: number): void {
+    const errs = this.addFigure(x, z, null);
+    if (errs.length > 0) {
+      this.status(errs.join('; '), true);
+    }
+  }
+
+  /**
+   * Add a figure at a point, facing the camera. `look` gives its model and
+   * body; without it, the human figure alternates between a woman and a man.
+   */
+  private addFigure(x: number, z: number, look: { model: string; body: string } | null): string[] {
     let n = 1;
     while (this.doc.figures.some((f) => f.id === `person_${n}`) || this.doc.props.some((p) => p.id === `person_${n}`)) {
       n++;
@@ -291,14 +477,78 @@ export class App implements HudHost {
     const id = `person_${n}`;
     const cam = this.viewport.controller.pose;
     const facing = Math.round(headingTo(x, z, cam.x, cam.z));
-    const body = n % 2 === 0 ? 'adult_male' : 'adult_female';
-    const errs = this.commit(`add ${id} model human body ${body} at ${fmt(round(x, 2))} ${fmt(round(z, 2))} facing ${facing}`, 'ui', `added ${id}`);
-    if (errs.length > 0) {
-      this.status(errs.join('; '), true);
-    } else {
+    const model = look?.model ?? 'human';
+    const body = look?.body ?? (n % 2 === 0 ? 'adult_male' : 'adult_female');
+    const errs = this.commit(`add ${id} model ${model} body ${body} at ${fmt(round(x, 2))} ${fmt(round(z, 2))} facing ${facing}`, 'ui', `added ${id}`);
+    if (errs.length === 0) {
       this.select(id, null);
       this.status(`Added ${id}. Press 1-9 to pose it, G to move it, Enter to describe it.`, false);
     }
+    return errs;
+  }
+
+  /** Model and body type of a figure library entry (not a scene figure). */
+  private libraryLook(item: LibraryItem): { model: string; body: string } | null {
+    if (item.kind === 'body') {
+      return { model: 'human', body: item.body };
+    }
+    if (item.kind === 'model') {
+      const e = this.catalog.get(item.model);
+      return e === undefined ? null : { model: e.id, body: e.defaultBody };
+    }
+    return null;
+  }
+
+  /**
+   * Give a figure a library entry's model and body type, keeping its pose,
+   * place and edits. A rigged model keeps the figure's body (it follows only
+   * the height); a body type of the human figure replaces the body and its
+   * adjustments.
+   */
+  private replaceFigure(id: string, item: LibraryItem): string[] {
+    const f = this.fig(id);
+    const look = this.libraryLook(item);
+    if (f === undefined || look === null) {
+      return ['choose a body type or model to replace the figure with'];
+    }
+    const lines: string[] = [];
+    if (f.model !== look.model) {
+      lines.push(`model ${id} ${look.model}`);
+    }
+    if (item.kind === 'body') {
+      lines.push(`body ${id} ${look.body}`);
+    }
+    if (lines.length === 0) {
+      return [`${id} already is that`];
+    }
+    const errs = this.commit(lines.join('\n'), 'ui', `${id}: ${item.kind === 'body' ? look.body.replace(/_/g, ' ') : look.model}`);
+    if (errs.length === 0) {
+      this.status(`${id} is now ${item.kind === 'body' ? `a ${look.body.replace(/_/g, ' ')}` : this.catalog.get(look.model)?.label ?? look.model}. Ctrl+Z to undo.`, false);
+    }
+    return errs;
+  }
+
+  /** Add a library entry as a new figure: beside the selected figure, or where the camera looks. */
+  private addLibraryFigure(item: LibraryItem): string[] {
+    const look = this.libraryLook(item);
+    if (look === null) {
+      return ['choose a body type or model to add'];
+    }
+    const sel = this.fig(this.selected ?? '');
+    let x: number;
+    let z: number;
+    if (sel !== undefined) {
+      // a step to the selected figure's right
+      const a = facingDeg(this.doc, sel) * Math.PI / 180;
+      x = sel.x - Math.cos(a) * 0.9;
+      z = sel.z + Math.sin(a) * 0.9;
+    } else {
+      const cam = this.viewport.controller.pose;
+      const hit = this.viewport.groundAt(new Vector2(0, 0), 30);
+      x = hit?.x ?? cam.x + Math.sin(cam.yaw * Math.PI / 180) * 3;
+      z = hit?.z ?? cam.z + Math.cos(cam.yaw * Math.PI / 180) * 3;
+    }
+    return this.addFigure(x, z, look);
   }
 
   grabMove(x: number, z: number): void {
@@ -313,7 +563,7 @@ export class App implements HudHost {
     if (f !== undefined && Math.hypot(f.x - x, f.z - z) < 0.01) {
       return;
     }
-    this.commit(`place ${this.selected} at ${fmt(round(x, 2))} ${fmt(round(z, 2))}`, 'ui', `moved ${this.selected}`, { coalesceKey: this.grabKey, keepPanel: true });
+    this.commit(`place ${this.selected} at ${fmt(round(x, 2))} ${fmt(round(z, 2))}`, 'ui', `moved ${this.selected}`, { coalesceKey: this.grabKey, skip: 'all' });
   }
 
   grabRotate(deg: number): void {
@@ -325,7 +575,7 @@ export class App implements HudHost {
       this.history.seal();
       this.grabKey = `grab:${++this.grabCount}`;
     }
-    this.commit(`face ${f.id} ${fmt(Math.round(normDeg(facingDeg(this.doc, f) + deg)))}`, 'ui', `moved ${f.id}`, { coalesceKey: this.grabKey, keepPanel: true });
+    this.commit(`face ${f.id} ${fmt(Math.round(normDeg(facingDeg(this.doc, f) + deg)))}`, 'ui', `moved ${f.id}`, { coalesceKey: this.grabKey, skip: 'all' });
   }
 
   grabEnd(cancel: boolean): void {
@@ -443,7 +693,7 @@ export class App implements HudHost {
     if (Math.abs(pose.lens - c.lens) > 0.05) {
       lines.push(`camera lens ${fmt(round(pose.lens, 1))}mm`);
     }
-    this.commit(lines.join('\n'), 'camera', 'moved the camera', { coalesceKey: 'camera-walk', keepPanel: this.hud.tab !== 'camera' });
+    this.commit(lines.join('\n'), 'camera', 'moved the camera', { coalesceKey: 'camera-walk', skip: ['figure', 'poses', 'settings'] });
   }
 
   // ------------------------------------------------------------------ rendering
@@ -462,11 +712,16 @@ export class App implements HudHost {
     }
     const bp = bodyParams(f);
     const model = this.catalog.get(f.model)?.label ?? f.model;
-    const poseDef = libraryFor(this.doc.poses).get(poseName(f.pose));
+    const lib = libraryFor(this.doc.poses);
+    const poseDef = lib.get(poseName(f.pose));
     const phase = poseArgNumber(f.pose, 'phase');
     // a pose with arguments other than the phase is shown as written
     const customized = f.pose.k === 'call' && f.pose.args.some((a) => a.name !== 'phase');
-    const poseText = `${poseDef !== undefined && poseDef.description.length > 0 ? poseDef.description : poseName(f.pose).replace(/_/g, ' ')}${phase !== undefined ? ` (phase ${phase})` : ''}`;
+    const remix = poseDef === undefined ? decomposeRemix(lib, f.pose) : null;
+    const baseText = poseDef !== undefined && poseDef.description.length > 0
+      ? poseDef.description
+      : remix !== null && !isPlainRemix(remix) ? `remix of ${remix.base.replace(/_/g, ' ')}` : poseName(f.pose).replace(/_/g, ' ');
+    const poseText = `${baseText}${phase !== undefined ? ` (phase ${phase})` : ''}`;
     const extras: string[] = [];
     const nJoints = Object.keys(f.joints).length;
     if (nJoints > 0) {
@@ -515,7 +770,7 @@ export class App implements HudHost {
     $('provider-label').textContent = p.kind === 'none' ? 'commands only (no language model)' : `${p.kind}: ${p.model}`;
     const el = this.logEl;
     el.replaceChildren();
-    const who: Record<EntrySource, string> = { nl: 'You', dsl: 'You (commands)', ui: 'Edit', camera: 'Camera', scene: 'Script', example: 'Example' };
+    const who: Record<EntrySource, string> = { nl: 'You', dsl: 'You (commands)', ui: 'Edit', camera: 'Camera', scene: 'Scene', example: 'Example' };
     for (const e of this.history.entries.slice(-30)) {
       const meta = e.attempts > 1 ? `${e.attempts} attempts` : '';
       el.append(h('div', { class: 'entry', 'data-ts': this.entryTimes.get(e.id) ?? 0 },
@@ -530,24 +785,45 @@ export class App implements HudHost {
     el.scrollTop = el.scrollHeight;
   }
 
-  renderPanel(): void {
-    const tab = this.hud.tab;
-    const p = this.panelEl;
-    const focused = document.activeElement;
-    if (tab === null) {
+  /** Draw every open window again (each skips itself while the user types in it). */
+  private renderPanel(): void {
+    this.renderWindows([], false);
+  }
+
+  private renderWindows(skip: WindowId[], force: boolean): void {
+    for (const id of WINDOW_IDS) {
+      if (!skip.includes(id) && this.hud.isOpen(id)) {
+        this.renderWindow(id, force);
+      }
+    }
+  }
+
+  /** Draw one window's content; unless forced, not while the user types in it. */
+  renderWindow(id: WindowId, force: boolean): void {
+    const p = this.hud.windowBody(id);
+    if (p === undefined || !this.hud.isOpen(id)) {
       return;
     }
-    if (tab === 'scene' && focused instanceof HTMLTextAreaElement && p.contains(focused)) {
-      return; // do not clobber in-progress script edits
+    const focused = document.activeElement;
+    const typing = focused instanceof HTMLTextAreaElement || (focused instanceof HTMLInputElement && (focused.type === 'text' || focused.type === 'search'));
+    if (!force && typing && p.contains(focused)) {
+      return; // do not clobber in-progress edits
+    }
+    if (id === 'poses') {
+      // the pose builder keeps its own elements and redraws only what changed
+      this.gallery.render(p, force);
+      return;
+    }
+    if (id === 'figure') {
+      // so does the figure window, whose preview canvas must persist
+      this.figureWindow.render(p, force);
+      return;
     }
     const scroll = p.scrollTop;
     p.replaceChildren();
-    switch (tab) {
+    switch (id) {
       case 'scene':
         this.renderScenePanel(p);
-        break;
-      case 'figure':
-        this.renderFigurePanel(p);
         break;
       case 'camera':
         this.renderCameraPanel(p);
@@ -578,7 +854,7 @@ export class App implements HudHost {
     };
     p.append(
       h('h3', {}, 'Example scenes'),
-      h('div', { class: 'btns' }, ...EXAMPLES.map((ex) => h('button', { class: 'small', title: ex.request, onclick: () => this.runExample(ex.delta, ex.request, ex.fresh) }, ex.label))),
+      h('div', { class: 'btns' }, ...EXAMPLES.map((ex) => h('button', { class: 'small', title: ex.request, onclick: () => this.runExampleScene(ex) }, ex.label))),
       h('h3', {}, 'Scene script'),
       h('p', { class: 'muted' }, 'The whole scene as readable commands. Edit and press Apply; it follows the same rules as chat commands.'),
       ta,
@@ -592,18 +868,16 @@ export class App implements HudHost {
     );
   }
 
-  private renderFigurePanel(p: HTMLElement): void {
+  /** The selected figure's editing controls, under the figure window's preview. */
+  private renderFigureControls(p: HTMLElement): void {
     const f = this.doc.figures.find((q) => q.id === this.selected);
     if (f === undefined) {
-      p.append(h('p', { class: 'muted' }, 'No figure selected. Close this window, aim at a figure and click, or pick one here:'));
-      if (this.doc.figures.length > 0) {
-        p.append(h('div', { class: 'btns' }, ...this.doc.figures.map((q) => h('button', { class: 'small', onclick: () => { this.select(q.id, null); this.renderPanel(); } }, q.id))));
-      }
+      p.append(h('p', { class: 'muted' }, 'Select a figure to edit its pose, placement, joints and body here.'));
       return;
     }
     const id = f.id;
     const ui = (delta: string, key: string | null, desc: string): void => {
-      const errs = this.commit(delta, 'ui', desc, { coalesceKey: key ?? undefined, keepPanel: true });
+      const errs = this.commit(delta, 'ui', desc, { coalesceKey: key ?? undefined, skip: ['figure'] });
       if (errs.length > 0) {
         this.status(errs.join('; '), true);
       }
@@ -617,21 +891,17 @@ export class App implements HudHost {
       this.saveSettings();
       this.viewport.setOverlay({ parts: v });
     }));
-    p.append(selectField('model', this.catalog.entries.map((e) => ({ value: e.id, label: e.label })), f.model, (v) => {
-      ui(`model ${id} ${v}`, null, `model ${v}`);
-      this.renderPanel();
-    }));
-    p.append(selectField('body type', BODY_PRESETS.map((b) => ({ value: b.name, label: `${b.name.replace(/_/g, ' ')} - ${b.description}` })), f.body, (v) => {
-      ui(`body ${id} ${v}`, null, `body ${v}`);
-      this.renderPanel();
-    }));
+    p.append(h('p', { class: 'muted' },
+      `${entry?.label ?? f.model}, ${f.body.replace(/_/g, ' ')} body${Object.keys(f.bodyOverrides).length > 0 ? ' (adjusted below)' : ''}. `,
+      'To change the model or body type, choose one in the library and press Replace.'));
 
     p.append(h('h3', {}, 'Pose'));
     const lib = libraryFor(this.doc.poses);
     const current = poseName(f.pose);
     const options = wholeBodyPoses(lib).map((x) => ({ value: x.name, label: `${x.name.replace(/_/g, ' ')}${x.description.length > 0 ? ` - ${x.description}` : ''}` }));
     if (!options.some((o) => o.value === current)) {
-      options.unshift({ value: current, label: current.replace(/_/g, ' ') });
+      const remix = decomposeRemix(lib, f.pose);
+      options.unshift({ value: current, label: remix !== null ? `remix of ${remix.base.replace(/_/g, ' ')}` : current.replace(/_/g, ' ') });
     }
     p.append(selectField('pose', options, current, (v) => {
       ui(`pose ${id} ${v}`, null, `pose ${v}`);
@@ -640,6 +910,16 @@ export class App implements HudHost {
     if (f.pose.k === 'call' && f.pose.args.some((a) => a.name !== 'phase')) {
       p.append(h('p', { class: 'muted' }, h('code', {}, formatPoseExpr(f.pose))));
     }
+    p.append(h('div', { class: 'row' },
+      h('button', {
+        class: 'small',
+        title: 'Open this pose in the pose builder: see how it is built and remix it',
+        onclick: () => {
+          this.gallery.loadFromFigure();
+          this.hud.openWindow('poses');
+        },
+      }, 'Recipe and remix ', h('kbd', {}, 'L')),
+    ));
     if (lib.get(current)?.params.some((x) => x.name === 'phase') === true) {
       p.append(slider({ label: 'stride moment', min: 0, max: 0.99, step: 0.01, value: poseArgNumber(f.pose, 'phase') ?? 0, onInput: (v) => ui(`phase ${id} ${fmt(v)}`, `phase:${id}`, 'phase') }));
     }
@@ -691,8 +971,10 @@ export class App implements HudHost {
       ['height', 'height', 0.8, 2.2, 0.01, (v) => `${v.toFixed(2)} m`],
       ['age', 'age', 3, 90, 1, (v) => `${v} years`],
       ['femininity', 'male - female', 0, 1, 0.05, (v) => (v < 0.2 ? 'male' : v > 0.8 ? 'female' : 'mixed')],
-      ['build', 'weight', 0.7, 1.5, 0.01, (v) => (v < 0.9 ? 'slim' : v > 1.15 ? 'heavy' : 'average')],
-      ['muscle', 'muscle', 0.7, 1.45, 0.01, (v) => (v < 0.9 ? 'soft' : v > 1.15 ? 'muscular' : 'average')],
+      // ranges over which the MakeHuman weight and muscle targets change
+      // (src/rig/makehuman.ts); values beyond have no further effect
+      ['build', 'weight', 0.64, 1.36, 0.01, (v) => (v < 0.9 ? 'slim' : v > 1.15 ? 'heavy' : 'average')],
+      ['muscle', 'muscle', 0.58, 1.42, 0.01, (v) => (v < 0.9 ? 'soft' : v > 1.15 ? 'muscular' : 'average')],
       ['bust', 'chest / bust', 60, 140, 1, (v) => `${v} cm`],
       ['hip', 'hips', 60, 140, 1, (v) => `${v} cm`],
       ['heads', 'stylize: heads tall', 0, 9, 0.1, (v) => (v < 1.5 ? 'natural' : v.toFixed(1))],
@@ -726,7 +1008,7 @@ export class App implements HudHost {
   private renderCameraPanel(p: HTMLElement): void {
     const c = this.doc.camera;
     const cam = (delta: string, key: string | null, desc: string): void => {
-      const errs = this.commit(delta, 'ui', desc, { coalesceKey: key ?? undefined, keepPanel: true });
+      const errs = this.commit(delta, 'ui', desc, { coalesceKey: key ?? undefined, skip: ['camera'] });
       if (errs.length > 0) {
         this.status(errs.join('; '), true);
       }
@@ -822,6 +1104,7 @@ export class App implements HudHost {
       }
     }
 
+    p.append(h('h3', {}, 'Panels'), this.hud.panels.menu());
     p.append(h('h3', {}, 'Display'));
     p.append(checkbox('Figure name tags', this.settings.showNames, (v) => {
       this.settings.showNames = v;
@@ -841,15 +1124,14 @@ export class App implements HudHost {
     }));
 
     p.append(h('h3', {}, 'Models'));
-    p.append(h('ul', { class: 'models' }, ...this.catalog.entries.map((e) => h('li', {},
-      h('b', {}, e.id), ` - ${e.description}`, e.source.length > 0 ? h('span', { class: 'muted' }, ` (${e.source})`) : null,
-      e.imported ? h('button', { class: 'small', onclick: () => void this.catalog.removeImported(e.id).then(() => this.renderPanel()) }, 'remove') : null,
-    ))));
-    const zone = h('div', { class: 'dropzone' }, 'Drop a rigged humanoid .glb here (Mixamo, Quaternius, VRM-style, UE-style names), or ', h('button', { class: 'small', onclick: () => this.pickModelFile() }, 'choose file'));
-    zone.addEventListener('dragenter', () => zone.classList.add('over'));
-    zone.addEventListener('dragleave', () => zone.classList.remove('over'));
-    zone.addEventListener('drop', () => zone.classList.remove('over'));
-    p.append(zone);
+    p.append(h('p', { class: 'muted' }, 'Models and custom figures (.glb, .vrm, .fbx) are in the figure library of the Figure window ',
+      h('button', { class: 'small', onclick: () => this.hud.openWindow('figure') }, 'Figure ', h('kbd', {}, 'C')), '.'));
+    p.append(h('h3', {}, 'Model credits'));
+    p.append(h('ul', { class: 'models' }, ...this.catalog.entries.filter((e) => e.credit !== null || e.source.length > 0).map((e) => h('li', {},
+      h('b', {}, e.label), ' ',
+      e.credit !== null
+        ? h('span', { class: 'muted' }, `${creditText(e.credit)}${e.source.length > 0 ? `; ${e.source}` : ''} `, e.credit.url.length > 0 ? h('a', { href: e.credit.url, target: '_blank', rel: 'noopener noreferrer' }, 'source') : null)
+        : h('span', { class: 'muted' }, `(${e.source})`)))));
   }
 
   private setProvider(patch: Partial<ProviderSettings>): void {
@@ -869,7 +1151,7 @@ export class App implements HudHost {
     window.addEventListener('dragover', (e) => e.preventDefault());
     window.addEventListener('drop', (e) => {
       e.preventDefault();
-      const files = [...(e.dataTransfer?.files ?? [])].filter((f) => /\.glb$/i.test(f.name));
+      const files = [...(e.dataTransfer?.files ?? [])].filter((f) => MODEL_FILE_RE.test(f.name));
       for (const f of files) {
         void this.importModel(f);
       }
@@ -880,17 +1162,15 @@ export class App implements HudHost {
     this.status(`importing ${file.name}...`, false);
     try {
       const e = await this.catalog.importFile(file);
-      this.status(`imported model "${e.id}"`, false);
-      if (this.hud.tab === 'settings') {
-        this.renderPanel();
-      }
+      this.status(`imported model "${e.id}"; it is in the figure library (C)`, false);
+      this.renderPanel();
     } catch (err) {
       this.status(err instanceof Error ? err.message : String(err), true);
     }
   }
 
   private pickModelFile(): void {
-    const input = h('input', { type: 'file', accept: '.glb' });
+    const input = h('input', { type: 'file', accept: '.glb,.vrm,.fbx' });
     input.addEventListener('change', () => {
       const f = input.files?.[0];
       if (f !== undefined) {

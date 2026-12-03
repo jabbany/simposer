@@ -1,7 +1,8 @@
 // Automatic mapping from a rig's bone names to the canonical skeleton.
 // Handles Mixamo ("mixamorig:LeftForeArm"), Unreal/Quaternius ("lowerarm_l",
 // "spine_02"), VRM ("leftLowerArm"), Blender/Rigify ("forearm.L", "DEF-"),
-// and plain names. A manifest can override any entry explicitly.
+// 3ds Max Biped (Rocketbox: "Bip01 L Thigh", fingers "Finger21") and plain
+// names. A manifest can override any entry explicitly.
 
 import type { Object3D } from 'three';
 import { FINGERS } from './canon.ts';
@@ -66,7 +67,7 @@ const SIDED_PATTERNS: [string, RegExp][] = [
   ['clavicle', /^(shoulder|clavicle|collar|collarbone)$/],
   ['upperarm', /^(arm|upper_?arm|uparm|upperarm0?1?)$/],
   ['forearm', /^(fore_?arm|lower_?arm|lowerarm0?1?|elbow)$/],
-  ['hand', /^(hand|wrist)$/],
+  ['hand', /^(hand|wrist|palm)$/],
   ['thigh', /^(up_?leg|upleg|thigh|upper_?leg|upperleg)$/],
   ['shin', /^(leg|calf|shin|lower_?leg|lowerleg|knee)$/],
   ['foot', /^(foot|ankle)$/],
@@ -78,7 +79,16 @@ const FINGER_WORDS: Record<string, string> = {
   thumb: 'thumb', index: 'index', middle: 'middle', ring: 'ring', pinky: 'pinky', little: 'pinky', pinkie: 'pinky',
 };
 
+/** 3ds Max Biped fingers (Rocketbox): Finger0 is the thumb, Finger4 the little finger. */
+const BIPED_FINGERS = ['thumb', 'index', 'middle', 'ring', 'pinky'];
+
 function fingerMatch(norm: string): { finger: string; idx: number | 'end' } | null {
+  // Biped: "Finger2" (base), "Finger21", "Finger22", "Finger2Nub"
+  const b = /^finger([0-4])([12])?(nub)?$/.exec(norm);
+  if (b !== null && b[1] !== undefined) {
+    const finger = BIPED_FINGERS[Number(b[1])] ?? 'index';
+    return { finger, idx: b[3] !== undefined ? 'end' : b[2] !== undefined ? Number(b[2]) + 1 : 1 };
+  }
   const m = /^(?:hand_?)?(thumb|index|middle|ring|pinky|pinkie|little)(?:_?finger)?_?(0?[1-4]|proximal|intermediate|distal|metacarpal|end|tip|nub)?$/.exec(norm);
   if (!m || m[1] === undefined) {
     return null;
@@ -126,6 +136,13 @@ export function autoMapBones(root: Object3D, overrides: BoneMap = {}): BoneMap {
   for (const [canon, re] of SIDED_PATTERNS) {
     for (const s of ['l', 'r'] as const) {
       take(`${s}_${canon}`, shallowest(cands.filter((c) => c.side === s && re.test(c.norm) && isBoneLike(c))));
+    }
+  }
+  // Blender's "upperarm.l" loses its dot when three.js sanitizes node names
+  // ("upperarml"): with no side found yet, try a trailing l or r as the side
+  for (const [canon, re] of SIDED_PATTERNS) {
+    for (const s of ['l', 'r'] as const) {
+      take(`${s}_${canon}`, shallowest(cands.filter((c) => c.side === null && c.norm.endsWith(s) && re.test(c.norm.slice(0, -1)) && isBoneLike(c))));
     }
   }
   for (const c of cands) {
@@ -184,11 +201,23 @@ export function autoMapBones(root: Object3D, overrides: BoneMap = {}): BoneMap {
         map[`${s}_toes_end`] = child.name;
       }
     }
+    // a foot without toes (Quaternius): the end marker of the foot bone gives
+    // the foot capsule its direction and length. It sits short of the real
+    // toe tip, so the sole points come from the mesh (RigData.soles)
+    const foot = map[`${s}_foot`];
+    if (toes === undefined && foot !== undefined && map[`${s}_toes_end`] === undefined) {
+      const child = root.getObjectByName(foot)?.children.find((c) => c.children.length === 0 && /(end|nub|tip)$/i.test(c.name));
+      if (child !== undefined) {
+        map[`${s}_toes_end`] = child.name;
+      }
+    }
   }
   const head = map['head'];
   if (head !== undefined && map['head_end'] === undefined) {
     const o = root.getObjectByName(head);
-    const child = o?.children.find((c) => /top|end/i.test(c.name));
+    // a child marking the top of the head, not a face bone such as
+    // Rocketbox's "REyeBlinkTop", which sits in front of the face
+    const child = o?.children.find((c) => /(top|end|nub)$/i.test(c.name) && !/eye|blink|brow|lid|lip|jaw|mouth|cheek|nose|teeth|tongue|ear/i.test(c.name));
     if (child !== undefined) {
       map['head_end'] = child.name;
     }

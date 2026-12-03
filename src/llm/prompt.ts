@@ -1,5 +1,7 @@
-// System prompt for natural language -> delta DSL translation. Generated from
-// the vocabulary tables so it never drifts from what the parser accepts.
+// System prompt for natural language -> delta DSL translation. The word lists
+// (joints, motions, parts, presets, models, poses, atoms) are generated from
+// the tables the parser reads, so they never drift from what it accepts; the
+// COMMANDS syntax block is written by hand and must follow commands.ts.
 // Kept compact on purpose: the goal is for small local models to manage it.
 
 import { COMMAND_WORDS } from '../dsl/commands.ts';
@@ -7,7 +9,7 @@ import { BODY_PRESETS, EFFECTORS, GROUND_KINDS, HAND_SHAPES, JOINTS, PARTS, PROP
 import { libraryFor, partsByRegion, poseSignature, wholeBodyPoses } from '../pose/lang/library.ts';
 import { COMBINATORS, JOINT_ATOMS } from '../pose/lang/evaluate.ts';
 
-/** Poses, slot parts and atoms, generated from the default library. */
+/** Poses, slot parts and atoms, generated from the default library and my poses. */
 function poseSection(): string {
   const lib = libraryFor([]);
   const poses = wholeBodyPoses(lib).map(poseSignature).join(', ');
@@ -52,7 +54,7 @@ A figure's own left/right are used for limbs and for left_of/right_of placement.
 COMMANDS
 title "<text>"
 add <name> [model <model>] [body <body>] [height <m>] [at <x> <z> | <relation> <target> [distance <m>]] [facing <facing>] [pose <pose>]
-add_crowd <group> count <n> [models <m1,m2>] [bodies <b1,b2>] [around <target> | at <x> <z>] [radius <m>] [pose <pose>] [facing <facing>|random] [seed <n>]
+add_crowd <group> [count <n>] [models <m1,m2>] [bodies <b1,b2>] [around <target> | at <x> <z>] [radius <m>] [pose <pose>] [facing <facing>|random] [seed <n>]
 prop <name> <${PROP_KINDS.join('|')}> [at <x> <z> | <relation> <target> [distance <m>]] [facing <deg>] [size <w> <h> <d>]
 remove <sel> | rename <old> <new> | model <sel> <model> | body <sel> <body> [<param> <value>...] | height <sel> <m>
 place <sel> at <x> <z> | place <sel> <relation> <target> [distance <m>]
@@ -70,7 +72,7 @@ reset <sel> [all|joints|reaches|look|hands|<joint>]
 camera position <x> <y> <z> | camera look_at <target> | camera angles <yaw> <pitch>
 camera orbit <target> [distance <m>] [azimuth <deg>] [elevation <deg>]   # azimuth is relative to the target figure: 0 = in front, 180 = behind, 90 = its left side
 camera lens <mm> | camera aperture f/<n> | camera focus <target|meters|auto> | camera dof <on|off> | camera roll <deg> | camera frame <w:h|free>
-light azimuth <deg> elevation <deg> [intensity <n>] [fill <n>]
+light [azimuth <deg>] [elevation <deg>] [intensity <n>] [fill <n>]
 ground <${GROUND_KINDS.join('|')}> | style <${RENDER_STYLES.join('|')}>
 
 <sel>: a name, a comma list (a,b), @group (all crowd members), or * (everyone)

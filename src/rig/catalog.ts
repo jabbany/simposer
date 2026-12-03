@@ -1,27 +1,45 @@
-// Model catalog: the parametric human figure (MakeHuman CC0 kit), glTF models
-// listed in public/models/manifest.json, and models the user imports by
+// Model catalog: the parametric human figure (MakeHuman CC0 kit), rigged
+// models (.glb, .vrm, .fbx) listed in public/models/manifest.json, and models
+// the user imports by
 // drag-and-drop (kept in IndexedDB so they survive reloads and work offline).
 
-import { Box3, Group, Mesh } from 'three';
+import { Box3, Group, LoadingManager, Mesh } from 'three';
 import type { Material, Object3D } from 'three';
+import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import type { BodyParams } from '../dsl/vocab.ts';
 import { autoMapBones, missingRequired } from './boneMap.ts';
 import type { BoneMap } from './boneMap.ts';
 import { HumanKit } from './makehuman.ts';
+import { addSkirtBones, normalizeHierarchy, resetToBindPose } from './prepare.ts';
 
 export interface ModelEntry {
   id: string;
   label: string;
   description: string;
   defaultBody: string;
-  /** human: parametric MakeHuman figure that follows all body parameters */
-  kind: 'human' | 'gltf';
+  /** human: parametric MakeHuman figure that follows all body parameters; rigged: a model file */
+  kind: 'human' | 'rigged';
   url: string | null;
   boneMap: BoneMap;
   source: string;
   imported: boolean;
+  /** title, author, licence and source, where known (shown as credits) */
+  credit: ModelCredit | null;
+  /** heading the figure library lists the model under */
+  group: string;
+}
+
+export interface ModelCredit {
+  /** who made it */
+  author: string;
+  /** licence name, e.g. "CC-BY-4.0" */
+  license: string;
+  /** where it was published */
+  url: string;
+  /** title of the original work, when it differs from the label */
+  title?: string;
 }
 
 interface ManifestEntry {
@@ -32,6 +50,16 @@ interface ManifestEntry {
   defaultBody?: string;
   source?: string;
   boneMap?: BoneMap;
+  author?: string;
+  license?: string;
+  url?: string;
+  title?: string;
+  group?: string;
+}
+
+/** "Title by Author (licence)", for credits lines. */
+export function creditText(c: ModelCredit): string {
+  return `${c.title !== undefined ? `"${c.title}" ` : ''}by ${c.author} (${c.license})`;
 }
 
 interface Template {
@@ -49,7 +77,27 @@ export const HUMAN: ModelEntry = {
   boneMap: {},
   source: 'MakeHuman base mesh and targets, MPFB2 game-engine rig (CC0)',
   imported: false,
+  credit: null,
+  group: 'Human figure',
 };
+
+/**
+ * Figures are drawn with the app's own materials, so a model's textures are
+ * never used. FBX files reference theirs as separate files (Rocketbox's are
+ * 12-16 MB each): every image request gets a 1x1 placeholder instead.
+ */
+const BLANK_IMAGE = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+const noTextures = new LoadingManager();
+noTextures.setURLModifier((url) => (/\.(tga|png|jpe?g|tiff?|bmp|dds|psd|webp|gif)(\?.*)?$/i.test(url) ? BLANK_IMAGE : url));
+
+/** File types a model can come in: binary glTF, VRM (binary glTF with avatar data) and FBX. */
+export const MODEL_FILE_RE = /\.(glb|vrm|fbx)$/i;
+
+/** FBX files start with "Kaydara FBX Binary" or, as text, with "; FBX" comments; glTF with "glTF". */
+function isFbx(data: ArrayBuffer): boolean {
+  const head = new TextDecoder('latin1').decode(new Uint8Array(data, 0, Math.min(64, data.byteLength)));
+  return head.startsWith('Kaydara FBX Binary') || /^\s*;\s*FBX/.test(head);
+}
 
 /** older names that still resolve, so saved scenes keep working */
 const MODEL_ALIASES: Record<string, string> = { mannequin: 'human' };
@@ -107,6 +155,7 @@ async function dbDelete(id: string): Promise<void> {
 export class Catalog {
   entries: ModelEntry[] = [HUMAN];
   private readonly loader = new GLTFLoader();
+  private readonly fbxLoader = new FBXLoader(noTextures);
   private humanKit: Promise<HumanKit> | null = null;
   private readonly templates = new Map<string, Promise<Template>>();
   private readonly importedData = new Map<string, ArrayBuffer>();
@@ -123,11 +172,15 @@ export class Catalog {
             label: m.label ?? m.id,
             description: m.description ?? '',
             defaultBody: m.defaultBody ?? 'adult_male',
-            kind: 'gltf',
+            kind: 'rigged',
             url: `models/${m.file}`,
             boneMap: m.boneMap ?? {},
             source: m.source ?? '',
             imported: false,
+            credit: m.author !== undefined && m.license !== undefined
+              ? { author: m.author, license: m.license, url: m.url ?? '', ...(m.title !== undefined ? { title: m.title } : {}) }
+              : null,
+            group: m.group ?? 'Rigged models',
           });
         }
       } else {
@@ -141,7 +194,7 @@ export class Catalog {
         this.importedData.set(m.id, m.data);
         this.entries.push({
           id: m.id, label: m.label, description: 'imported model', defaultBody: m.defaultBody,
-          kind: 'gltf', url: null, boneMap: {}, source: 'imported', imported: true,
+          kind: 'rigged', url: null, boneMap: {}, source: 'imported', imported: true, credit: null, group: 'Imported',
         });
       }
     } catch (e) {
@@ -188,25 +241,41 @@ export class Catalog {
     return t;
   }
 
+  /** Parse model data: FBX (binary or text) or binary glTF / VRM. */
+  private async parse(data: ArrayBuffer): Promise<Object3D> {
+    if (isFbx(data)) {
+      return this.fbxLoader.parse(data, '');
+    }
+    return (await this.loader.parseAsync(data.slice(0), '')).scene;
+  }
+
   private async loadTemplate(entry: ModelEntry): Promise<Template> {
-    let gltfScene: Object3D;
+    let loaded: Object3D;
     if (entry.imported) {
       const data = this.importedData.get(entry.id);
       if (data === undefined) {
         throw new Error(`imported model ${entry.id} has no data`);
       }
-      gltfScene = (await this.loader.parseAsync(data.slice(0), '')).scene;
+      loaded = await this.parse(data);
     } else if (entry.url !== null) {
-      gltfScene = (await this.loader.loadAsync(entry.url)).scene;
+      const res = await fetch(entry.url);
+      if (!res.ok) {
+        throw new Error(`model ${entry.id}: HTTP ${res.status}`);
+      }
+      loaded = await this.parse(await res.arrayBuffer());
     } else {
       throw new Error(`model ${entry.id} has no source`);
     }
-    const map = autoMapBones(gltfScene, entry.boneMap);
+    const map = autoMapBones(loaded, entry.boneMap);
     const missing = missingRequired(map);
     if (missing.length > 0) {
       throw new Error(`could not find bones in ${entry.id}: ${missing.join(', ')}. Add a "boneMap" to models/manifest.json.`);
     }
-    return { scene: gltfScene, map };
+    // once per model, before figures are cloned from it (src/rig/prepare.ts)
+    resetToBindPose(loaded);
+    normalizeHierarchy(loaded, map);
+    addSkirtBones(loaded, map);
+    return { scene: loaded, map };
   }
 
   /** Create a fresh posable object for a figure. */
@@ -235,20 +304,25 @@ export class Catalog {
     return { object: wrapper, map: t.map };
   }
 
-  /** Import a .glb file; returns the new entry or throws with a readable message. */
+  /** Import a .glb, .vrm or .fbx file; returns the new entry or throws with a readable message. */
   async importFile(file: File): Promise<ModelEntry> {
     const data = await file.arrayBuffer();
-    const gltf = await this.loader.parseAsync(data.slice(0), '');
-    const map = autoMapBones(gltf.scene);
+    let scene: Object3D;
+    try {
+      scene = await this.parse(data);
+    } catch (e) {
+      throw new Error(`"${file.name}" could not be read as a model: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    const map = autoMapBones(scene);
     const missing = missingRequired(map);
     if (missing.length > 0) {
       throw new Error(`"${file.name}" is not a recognizable humanoid rig (missing ${missing.join(', ')})`);
     }
-    const box = new Box3().setFromObject(gltf.scene, true);
+    const box = new Box3().setFromObject(scene, true);
     if (box.isEmpty()) {
       throw new Error(`"${file.name}" has no visible geometry`);
     }
-    let base = file.name.replace(/\.(glb|gltf)$/i, '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+    let base = file.name.replace(MODEL_FILE_RE, '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
     if (!/^[a-z]/.test(base)) {
       base = `model_${base}`;
     }
@@ -262,7 +336,7 @@ export class Catalog {
     const defaultBody = /female|woman|girl|_f\b/.test(lower) ? 'adult_female' : 'adult_male';
     await dbPut({ id, label: file.name, defaultBody, data });
     this.importedData.set(id, data);
-    const entry: ModelEntry = { id, label: file.name, description: 'imported model', defaultBody, kind: 'gltf', url: null, boneMap: {}, source: 'imported', imported: true };
+    const entry: ModelEntry = { id, label: file.name, description: 'imported model', defaultBody, kind: 'rigged', url: null, boneMap: {}, source: 'imported', imported: true, credit: null, group: 'Imported' };
     this.entries.push(entry);
     return entry;
   }

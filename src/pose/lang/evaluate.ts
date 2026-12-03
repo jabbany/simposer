@@ -1,13 +1,15 @@
 // Evaluate pose expressions into channel values. See docs/pose-system.md.
 //
-// Three kinds of pose:
+// Four kinds of pose:
 // - atoms (built in, below) write channels directly;
 // - composites (`define pose ... end`) combine lines that must not write the
 //   same channel, unless a line is marked `override`; slots are parameters
 //   that take a pose limited to a body region;
-// - interpolations: blend/mix combine poses channel by channel. A channel set
+// - interpolations: blend/mix/mirror combine or transform poses channel by channel. A channel set
 //   by only one operand keeps that value; to blend toward neutral, a pose must
-//   set the neutral value explicitly (e.g. with `rest(arms)`).
+//   set the neutral value explicitly (e.g. with `rest(arms)`);
+// - remixes: only(pose, region) cuts out one region of a pose, and
+//   layer(base, ...) lays poses over each other, the later ones winning.
 
 import { DslError } from '../../dsl/tokens.ts';
 import { HAND_SHAPES, JOINT_BY_NAME, resolveDof, resolveEffector, resolvePart } from '../../dsl/vocab.ts';
@@ -71,6 +73,8 @@ export const COMBINATORS: Record<string, string> = {
   blend: 'blend(a, b, t): interpolate from pose a (t = 0) to pose b (t = 1); t outside 0..1 extrapolates',
   mix: 'mix(a, wa, b, wb, ...): weighted average of poses',
   mirror: 'mirror(pose): swap left and right',
+  only: 'only(pose, region): the pose\'s motions in one body region; motions of the region that the pose leaves unset are neutral',
+  layer: 'layer(base, pose, ...): later poses replace the motions they set, e.g. layer(kneel, only(wave, arms))',
 };
 
 const FUNCS: Record<string, { arity: number[]; f: (a: number[]) => number }> = {
@@ -128,15 +132,25 @@ export class PoseLibrary {
   private readonly aliases: Record<string, string>;
   /** names defined or redefined by the scene */
   readonly userNames: ReadonlySet<string>;
+  /** names defined or redefined by the user's own library ("my poses") */
+  readonly personalNames: ReadonlySet<string>;
 
-  constructor(defaults: PoseDef[], user: PoseDef[], aliases: Record<string, string> = {}) {
+  /**
+   * Layers, later ones winning: the default library, the user's own poses,
+   * then the scene's definitions.
+   */
+  constructor(defaults: PoseDef[], user: PoseDef[], aliases: Record<string, string> = {}, personal: PoseDef[] = []) {
     for (const d of defaults) {
+      this.defs.set(d.name, d);
+    }
+    for (const d of personal) {
       this.defs.set(d.name, d);
     }
     for (const d of user) {
       this.defs.set(d.name, d);
     }
     this.userNames = new Set(user.map((d) => d.name));
+    this.personalNames = new Set(personal.map((d) => d.name));
     this.aliases = aliases;
   }
 
@@ -279,6 +293,10 @@ class Evaluator {
         const [a] = this.positional(name, args, 1);
         return mirrorPose(this.pose(a ?? { k: 'word', w: '' }, env));
       }
+      case 'only':
+        return this.only(args, env);
+      case 'layer':
+        return this.layer(args, env);
       default:
         return this.callDef(name, args, env);
     }
@@ -470,6 +488,53 @@ class Evaluator {
     return combine(items, 'mix');
   }
 
+  /**
+   * One region of a pose, complete: channels of the region that the pose
+   * leaves unset take their neutral value and its reaches are released, so
+   * laying the result over another pose replaces that region whole.
+   */
+  private only(args: PoseArg[], env: Map<string, Val>): PoseValue {
+    const [pe, re] = this.positional('only', args, 2);
+    if (pe === undefined || re === undefined) {
+      throw new DslError('only(pose, region) takes a pose and a body region');
+    }
+    const region = this.word(re, env, 'a body region');
+    if (REGIONS[region] === undefined) {
+      throw new DslError(`only: unknown region "${region}". Use: ${Object.keys(REGIONS).join(', ')}`);
+    }
+    const p = this.pose(pe, env);
+    const out = emptyPose();
+    for (const k of allChannels()) {
+      if (inRegion(k, region)) {
+        out.ch.set(k, p.ch.get(k) ?? neutralValue(k));
+      }
+    }
+    for (const eff of ['left_hand', 'right_hand', 'left_foot', 'right_foot'] as const) {
+      if (inRegion(`goal.${eff}`, region)) {
+        out.goals.set(eff, p.goals.get(eff) ?? []);
+      }
+    }
+    return out;
+  }
+
+  /** Poses laid over each other: each replaces the channels and reaches it sets. */
+  private layer(args: PoseArg[], env: Map<string, Val>): PoseValue {
+    if (args.length < 2 || args.some((a) => a.name !== null)) {
+      throw new DslError('layer(base, pose, ...) takes two or more poses');
+    }
+    const out = emptyPose();
+    for (const a of args) {
+      const p = this.pose(a.value, env);
+      for (const [k, v] of p.ch) {
+        out.ch.set(k, v);
+      }
+      for (const [eff, g] of p.goals) {
+        out.goals.set(eff, g);
+      }
+    }
+    return out;
+  }
+
   private callDef(name: string, args: PoseArg[], callerEnv: Map<string, Val>): PoseValue {
     const def = this.lib.get(name);
     if (def === undefined) {
@@ -572,7 +637,10 @@ function checkRegion(p: PoseValue, region: string, where: string): void {
 
 /**
  * Weighted combination. Each channel averages over the operands that set it,
- * so a channel set by only one operand keeps its value.
+ * so a channel set by only one operand keeps its value, also at weight 0
+ * (blend(stand, crouch, 0) keeps the crouch's channels that stand leaves
+ * unset, as it does for any weight just above 0, rather than failing).
+ * Operands with non-zero weights that cancel out are an error.
  */
 function combine(items: [PoseValue, number][], what: string): PoseValue {
   const out = emptyPose();
@@ -585,15 +653,25 @@ function combine(items: [PoseValue, number][], what: string): PoseValue {
   for (const k of keys) {
     let sum = 0;
     let wsum = 0;
+    let plain = 0;
+    let setters = 0;
+    let anyWeight = false;
     for (const [p, w] of items) {
       const v = p.ch.get(k);
       if (v !== undefined) {
         sum += v * w;
         wsum += w;
+        plain += v;
+        setters++;
+        anyWeight = anyWeight || Math.abs(w) > 1e-9;
       }
     }
     if (Math.abs(wsum) < 1e-9) {
-      throw new DslError(`${what}: the weights of the poses that set ${k} add up to zero`);
+      if (anyWeight) {
+        throw new DslError(`${what}: the weights of the poses that set ${k} add up to zero`);
+      }
+      out.ch.set(k, plain / Math.max(1, setters));
+      continue;
     }
     out.ch.set(k, sum / wsum);
   }
@@ -606,10 +684,13 @@ function combine(items: [PoseValue, number][], what: string): PoseValue {
   for (const eff of effs) {
     const setters = items.filter(([p]) => p.goals.has(eff));
     const wsum = setters.reduce((s, [, w]) => s + w, 0);
+    // as for channels: setters whose weights are all 0 count equally
+    const allZero = setters.every(([, w]) => Math.abs(w) < 1e-9);
     const parts = new Map<string, number>();
     for (const [p, w] of setters) {
+      const share = allZero ? 1 / setters.length : Math.abs(wsum) < 1e-9 ? w : w / wsum;
       for (const g of p.goals.get(eff) ?? []) {
-        parts.set(g.part, (parts.get(g.part) ?? 0) + (g.weight * w) / (Math.abs(wsum) < 1e-9 ? 1 : wsum));
+        parts.set(g.part, (parts.get(g.part) ?? 0) + g.weight * share);
       }
     }
     out.goals.set(eff, [...parts].map(([part, weight]) => ({ part, weight })).filter((g) => Math.abs(g.weight) > 1e-9));

@@ -22,7 +22,7 @@ The provider is chosen in the Settings window (`O`), with three fields:
 | Provider | model (default) | base URL (default) | API key |
 | --- | --- | --- | --- |
 | Ollama | `qwen3:8b` | `http://localhost:11434` | not needed |
-| OpenAI-compatible | the model name the server lists | `http://localhost:1234/v1` (LM Studio) | if the server needs one |
+| OpenAI-compatible | `local-model` (replace it with a model name the server lists) | `http://localhost:1234/v1` (LM Studio) | if the server needs one |
 | Anthropic | `claude-opus-5-5` | `https://api.anthropic.com` | required |
 
 To call LM Studio running on another machine, use that machine's address in
@@ -47,8 +47,10 @@ From the hosted page on GitHub Pages, which is served over https:
 - **System prompt** (`src/llm/prompt.ts`), generated from the vocabulary and the
   pose library: every command, joint and motion, body part, body preset,
   whole-body pose with its slots, the pose parts that fill each slot, and the
-  pose atoms. Since the parser reads the same tables, the prompt only
-  describes syntax the parser accepts. It is about 8,500 characters.
+  pose atoms. The word lists come from the same tables the parser reads, so
+  they only name words the parser accepts; the command syntax lines are
+  written by hand and kept in step with `src/dsl/commands.ts`. With the
+  bundled models listed, it is about 11,000 characters.
 - **Context**: the current scene as scene text, and the last three requests
   with the deltas they produced.
 

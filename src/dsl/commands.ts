@@ -154,7 +154,8 @@ function afterWords(raw: string, n: number): string {
 
 /**
  * Parse `<pose expression> [phase <n>]` at the start of `src`. `phase` after
- * a pose name is the older way to give the phase argument.
+ * a pose name is a shorthand for the phase argument (`walk phase 0.3` is
+ * `walk(phase = 0.3)`).
  */
 function parsePoseClause(src: string, line: number): { pose: PoseExpr; rest: string } {
   const r = parsePoseExprPrefix(src, line);

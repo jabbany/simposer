@@ -12,9 +12,11 @@ The code is in `src/pose/lang/`:
 | --- | --- |
 | `ast.ts` | parser, `define` blocks, canonical printing |
 | `channels.ts` | channels, regions, neutral values, mirroring, hand shapes, foot roll |
-| `evaluate.ts` | atoms, composites, slots, blend, mix and mirror |
+| `evaluate.ts` | atoms, composites, slots, blend, mix, mirror, only and layer, and the layered `PoseLibrary` |
 | `library.ts` | the default library, written in the language |
 | `compose.ts` | turns an evaluated pose into solver input |
+| `explain.ts` | how a recipe is built: lines with arguments filled in, regions, users |
+| `remix.ts` | the remix form written by the pose builder, and reading it back |
 
 ## Motivation
 
@@ -125,8 +127,24 @@ A pose passed into a slot may only set channels of that region.
   pelvis, spine and head (`turn_left`, `lean_left`, `twist_left`,
   `tilt_left`).
 
+Two more combinators cut poses apart and lay them together, so any part of
+any pose can be reused, not only the parts a recipe offers as slots:
+
+- `only(pose, region)` keeps one region of a pose. Channels of the region
+  that the pose leaves unset take their neutral value, and reaches in the
+  region are released, so the result describes the whole region.
+- `layer(base, pose, ...)` lays poses over each other: each later pose
+  replaces the channels and reaches it sets. It is the expression form of a
+  composite whose later lines are all marked `override`.
+
+Together they replace a region: `layer(kneel, only(wave, arms))` kneels and
+waves. Because `only` fills the whole region, the kneel's hand on the knee is
+released rather than left to pull the waving arm down. The pose builder
+writes the poses it builds in this form (see [interface.md](interface.md#pose-builder)).
+
 When only one pose in a blend sets a channel, the blend keeps that pose's
-value. A blend reaches a neutral value only if a pose sets it, for example
+value, whatever its weight, 0 included, so `blend(a, b, 0)` equals `a` only
+in the channels `a` sets. A blend reaches a neutral value only if a pose sets it, for example
 with `rest(arms)`: `blend(cheer, rest(arms), 0.5)` lowers the arms halfway,
 while `blend(cheer, stand, 0.5)` blends toward the standing arms. Reach goals
 blend by weight, under the same rule: a reach set by only one pose is kept
@@ -170,8 +188,9 @@ as a smooth periodic curve (Catmull-Rom); the gaits use it for joint-angle
 tables sampled every 5% of a stride.
 
 A definition's header, and any line inside parentheses, can continue over
-several lines. The description and a one-line definition's `= EXPR` may also
-start on the next line.
+several lines. A double-quoted description and a one-line definition's
+`= EXPR` may also start on the next line. Descriptions may also use single
+quotes, `#` starts a comment, and a word may contain dots (`self.chin`).
 
 In the scene and delta DSL:
 
@@ -181,13 +200,23 @@ In the scene and delta DSL:
 - `define pose ... end` adds or replaces a definition in the scene, and
   `undefine pose NAME` removes it, restoring the library version if there is
   one.
-- The scene text prints the scene's own definitions before its figures.
+- The scene text prints the scene's own definitions before its figures,
+  after copies of any of the user's own poses ("my poses") that the scene
+  uses. When a scene is loaded, definitions identical to the reader's own
+  poses are dropped, so they stay in my poses only.
+
+The library has three layers, later ones winning: the default library, the
+user's own poses (kept in the browser, the same in every scene; see
+[interface.md](interface.md#my-poses)), and the scene's definitions. Pose
+files for import and export are text made only of `define pose` blocks and
+comments, read by `parsePoseLibrary`.
 
 The applier checks every definition when it is made: the names of atoms,
 functions and keywords are reserved, a definition whose parameters all have
 defaults must evaluate, and
 every figure must still evaluate under the new library. Removing a definition
-that a figure or another definition uses is refused.
+is refused if a figure, or a definition whose parameters all have defaults,
+would no longer evaluate without it.
 
 ## Supports and grounding
 
@@ -235,17 +264,18 @@ three groups.
 **Building blocks**, used to fill slots:
 
 - feet: `flat_feet`, `tiptoe_feet(height)`, `heel_feet`, and the feet of the
-  strides, `walk_feet`, `run_feet`, `sprint_feet`, `high_heel_feet`,
-  `skate_feet`;
+  strides, `walk_feet`, `rolling_feet`, `run_feet`, `sprint_feet`,
+  `high_heel_feet`, `skate_feet`;
 - arms: `relaxed_arms`, `crossed_arms`, `fists_on_hips`, `phone_arms`,
   `wave_arms`, `arm_swing(phase)`, `ballet_arms_low`, and one-arm parts such
   as `point_arm(side)` and `wave_arm(side)`;
 - legs: `stance(spread)`, `relaxed_stance`, one leg of a stride
   (`walk_leg(side, phase)`, `run_leg`, `sprint_leg`), and the ballet
   positions `ballet_first`, `ballet_second`, `ballet_fifth`;
-- whole strides: `stride_turn(phase)` (the pelvis and chest turning with a
-  stride), `flight(phase)` (the lift of a run), and `gait(phase)`, a simpler
-  stride whose leg angles follow sine curves.
+- whole-body pieces of a stride, used inside definitions rather than in
+  slots (they set the whole body's region): `stride_turn(phase)` (the pelvis
+  and chest turning with a stride), `flight(phase)` (the lift of a run), and
+  `gait(phase)`, a simpler stride whose leg angles follow sine curves.
 
 **Whole poses**:
 
@@ -258,8 +288,8 @@ three groups.
   `lie_front`.
 
 A pose counts as whole if it states a support and also sets something for the
-arms, either an arm or hand motion or a hand reach. The interface's pose list
-and the model prompt show only whole poses.
+arms, either an arm or hand motion or a hand reach. The model prompt lists the
+whole poses with their slots, and the parts that fill each slot.
 
 **Poses made by filling slots or blending** other poses: `tiptoe`,
 `sneak` (a walk on the balls of the feet), `heel_walk`, `high_heels_walk`,
@@ -310,8 +340,12 @@ any of them.
   skating push.
 - In the walk, both feet are on the ground for about 5% of the cycle around
   each heel strike. In real walking it is about 12%.
-- The app has no interface for editing pose definitions yet. They are edited
-  as text in the Scene window or written by the language model.
+- The pose builder (`L`) builds poses from a base and sub-poses, shows how
+  each recipe is built and edits recipes as text; there is no line-by-line
+  editor for recipes yet. Recipes can also be edited in the Scene window or
+  written by the language model.
+- Previews of parts show the part on its own, with the rest of the body at
+  rest; the part's region is not highlighted.
 
 Poses considered when this system was designed and not built yet, each of
 which would test a different part of it:

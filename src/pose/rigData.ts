@@ -41,4 +41,12 @@ export interface RigData {
    * running `length` (fraction, default 1) of the way there.
    */
   capsules: Map<string, { to: string; radius: number; length?: number }>;
+  /**
+   * Sole points of a foot without a toes bone, measured from the mesh: the
+   * back of the heel, the ball and the toe tip, each at the bottom of the
+   * sole, as offsets from the ankle in the zero pose. Such rigs (Quaternius)
+   * mark the end of the foot bone short of the toe tip, and skin part of the
+   * heel to the shin.
+   */
+  soles: Map<'l' | 'r', { heel: Vector3; ball: Vector3; tip: Vector3 }>;
 }

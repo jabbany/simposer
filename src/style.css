@@ -174,13 +174,38 @@ body.captured #crosshair.show {
 
 /* ------------------------------------------------------------ top tools */
 
-#top-right-tools {
+#toolbar {
   position: absolute;
   top: 14px;
   left: 50%;
   transform: translateX(-50%);
   display: flex;
-  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 4px;
+  /* centred boxes would otherwise shrink to the half of the view right of their left edge */
+  width: max-content;
+  max-width: calc(100vw - 28px);
+  /* a panel area like the action bar's, with room at the left for the move grip */
+  padding: 5px 6px;
+  background: var(--glass);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
+#toolbar button {
+  padding: 3px 8px;
+  font-size: 13px;
+}
+
+.tool-sep {
+  width: 1px;
+  height: 20px;
+  margin: 0 3px;
+  background: var(--line);
 }
 
 #help {
@@ -189,6 +214,112 @@ body.captured #crosshair.show {
   transform: translateX(-50%);
   padding: 12px 16px;
   width: min(520px, calc(100% - 28px));
+}
+
+#panels-menu {
+  top: 60px;
+  left: 50%;
+  padding: 10px 12px;
+  width: min(300px, calc(100% - 28px));
+  font-size: 13px;
+}
+
+.panels-menu-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 6px;
+}
+
+.panels-menu-list {
+  display: grid;
+  gap: 2px;
+}
+
+.panels-menu-list label {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.panels-menu-list kbd {
+  margin-left: auto;
+}
+
+/* panels: Alt + drag moves any of them. While Alt is held, each box grows a
+   gutter out of its left side, in the box's own glass, knurled with the same
+   dots as the grip at the left of a window's title bar. The gutter sits
+   outside the box, so the box's content never moves. */
+.panel-grip {
+  display: none;
+  position: absolute;
+  left: -15px;
+  top: -1px;
+  bottom: -1px;
+  width: 15px;
+  padding: 7px 3px;
+  border: 1px solid var(--line);
+  border-right: none;
+  border-radius: 10px 0 0 10px;
+  background:
+    radial-gradient(var(--muted) 1px, transparent 1.2px) center / 4px 4px content-box,
+    var(--glass) border-box;
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  cursor: grab;
+  touch-action: none;
+}
+
+body.layout-mode .panel-grip {
+  display: block;
+}
+
+/* join the gutter to its box without a seam (the toolbar and action bar set
+   their corners by id, so they are named here to win over those rules) */
+body.layout-mode .panel:not(.hud-window):not(:has(> [data-grip-host])),
+body.layout-mode [data-grip-host],
+body.layout-mode #toolbar,
+body.layout-mode #actionbar {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  border-left-color: transparent;
+}
+
+body.layout-mode .panel,
+body.layout-mode .panel * {
+  cursor: move !important;
+}
+
+/* A lifted panel casts a shadow. A box casts it from one shape covering its
+   visible frame (for the action bar, the bar and not the hints below it) and
+   its grip gutter together, so there is no seam where the two meet; a box
+   shadow is drawn only outside its shape, so it never darkens the panel.
+   Box shadows, not opacity or a drop-shadow filter: those would turn off the
+   frame's backdrop blur. */
+.hud-window.dragging {
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.45);
+}
+
+.panel.dragging:not(.hud-window):not(:has(> [data-grip-host]))::after,
+.panel.dragging > [data-grip-host]::after {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border-radius: 10px;
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+}
+
+/* with the gutter shown, the shape reaches over it */
+body.layout-mode .panel.dragging:not(.hud-window):not(:has(> [data-grip-host]))::after,
+body.layout-mode .panel.dragging > [data-grip-host]::after {
+  left: -16px;
+}
+
+.panel.dragging,
+.panel.dragging * {
+  cursor: grabbing !important;
+  user-select: none;
 }
 
 #help table {
@@ -215,10 +346,6 @@ body.captured #crosshair.show {
   top: 14px;
   width: 300px;
   padding: 8px 8px 6px;
-}
-
-body.window-open #rig {
-  right: 428px;
 }
 
 .rig-head {
@@ -400,15 +527,20 @@ pre.code {
   flex-direction: column;
   align-items: center;
   gap: 6px;
+  width: max-content;
+  max-width: calc(100vw - 16px);
 }
 
 #actionbar {
+  position: relative;
   display: flex;
   gap: 5px;
   padding: 6px;
   background: var(--glass);
   border: 1px solid var(--line);
   border-radius: 10px;
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
 }
 
 .slot {
@@ -448,6 +580,24 @@ pre.code {
   box-shadow: 0 0 0 1px var(--accent) inset;
 }
 
+.slot.empty {
+  border-style: dashed;
+  background: transparent;
+  color: var(--muted);
+  font-size: 15px;
+}
+
+.slot.invalid {
+  border-color: var(--error);
+  color: var(--error);
+}
+
+.slot.drop-over,
+.qk-tile.drop-over {
+  border-color: var(--accent-2);
+  box-shadow: 0 0 0 2px var(--accent-2) inset;
+}
+
 .slot-sep {
   width: 1px;
   background: var(--line);
@@ -471,13 +621,13 @@ pre.code {
 
 .hud-window {
   position: absolute;
-  right: 14px;
-  top: 14px;
-  bottom: 104px;
-  width: 400px;
-  max-width: calc(100% - 28px);
   display: flex;
   flex-direction: column;
+  min-width: 280px;
+  min-height: 180px;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 16px);
+  overflow: hidden;
   background: var(--glass-strong);
   border: 1px solid var(--line);
   border-radius: 12px;
@@ -485,40 +635,170 @@ pre.code {
   -webkit-backdrop-filter: blur(8px);
 }
 
-.hud-window header {
+/* corner handle (src/ui/panels.ts): resizing moves only this corner; two
+   short diagonal strokes, like the usual resize grabber */
+.window-resize {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  z-index: 2;
+  width: 16px;
+  height: 16px;
+  cursor: nwse-resize;
+  touch-action: none;
+  background:
+    linear-gradient(135deg, transparent 0 46%, var(--muted) 46% 54%, transparent 54% 66%, var(--muted) 66% 74%, transparent 74%) no-repeat;
+  background-size: 11px 11px;
+  background-position: right 3px bottom 3px;
+  opacity: 0.55;
+}
+
+.window-resize:hover,
+.hud-window.resizing .window-resize {
+  opacity: 1;
+}
+
+.hud-window.resizing {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.window-head {
   display: flex;
   align-items: center;
+  gap: 7px;
+  padding: 6px 8px 6px 10px;
   border-bottom: 1px solid var(--line);
-  padding-right: 6px;
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
 }
 
-#tabs {
-  display: flex;
+.window-title {
+  font-weight: 600;
+  font-size: 13.5px;
+}
+
+.window-head .spacer {
   flex: 1;
 }
 
-#tabs button {
-  flex: 1;
-  border: none;
-  border-radius: 0;
-  background: transparent;
-  padding: 9px 0;
-  color: var(--muted);
+.grip {
+  width: 8px;
+  height: 14px;
+  background-image: radial-gradient(var(--muted) 1px, transparent 1.2px);
+  background-size: 4px 4px;
+  opacity: 0.8;
 }
 
-#tabs button.active {
-  color: var(--text);
-  box-shadow: inset 0 -2px 0 var(--accent);
-}
-
-#panel {
+.window-body {
   flex: 1 1 auto;
   overflow-y: auto;
   padding: 12px;
   min-height: 0;
 }
 
-#panel h3 {
+.window-body:has(> .builder),
+.window-body:has(> .figwin) {
+  overflow: hidden;
+  padding: 8px;
+  container-type: inline-size;
+}
+
+/* the figure window: preview and controls | library, actions below */
+.figwin {
+  display: grid;
+  grid-template-columns: minmax(300px, 1fr) minmax(220px, 320px);
+  grid-template-rows: minmax(0, 1fr) auto;
+  gap: 8px 10px;
+  height: 100%;
+  min-height: 0;
+}
+
+.fw-main {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.stage-wrap.fw-stage {
+  flex: 0 0 46%;
+}
+
+.fw-controls,
+.fw-lib {
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 4px;
+  scrollbar-width: thin;
+}
+
+.fw-controls {
+  flex: 1 1 auto;
+  padding-top: 8px;
+}
+
+.fw-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+
+.fw-note {
+  flex: 1;
+}
+
+.fw-prompt {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 4px;
+  padding: 16px;
+  text-align: center;
+}
+
+.fw-prompt p {
+  margin: 0;
+}
+
+.fig-card .pc-name {
+  font-size: 11px;
+}
+
+.fig-card.current {
+  border-color: var(--accent-2);
+}
+
+.fig-card.current.selected {
+  border-color: var(--accent);
+}
+
+.card-remove {
+  margin-left: auto;
+  padding: 0 5px;
+  line-height: 1.2;
+}
+
+@container (max-width: 640px) {
+  .figwin {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto auto auto;
+    height: auto;
+  }
+
+  .stage-wrap.fw-stage {
+    flex-basis: 260px;
+  }
+}
+
+.window-body h3 {
   font-size: 12px;
   text-transform: uppercase;
   letter-spacing: 0.05em;
@@ -526,7 +806,7 @@ pre.code {
   margin: 16px 0 6px;
 }
 
-#panel h3:first-child {
+.window-body h3:first-child {
   margin-top: 0;
 }
 
@@ -676,6 +956,7 @@ button.primary kbd {
 button,
 select,
 input[type='text'],
+input[type='search'],
 input[type='password'],
 input[type='number'] {
   background: rgba(30, 33, 38, 0.85);
@@ -817,13 +1098,454 @@ ul.models {
   font-size: 12.5px;
 }
 
-/* ------------------------------------------------------------ small screens */
+/* ------------------------------------------------------------ pose builder */
 
-@media (max-width: 1100px) {
-  body.window-open #rig {
-    display: none;
+.window-body h4 {
+  font-size: 12.5px;
+  font-weight: 600;
+  margin: 12px 0 4px;
+}
+
+/* the builder: library | stage | inspector */
+.builder {
+  display: grid;
+  grid-template-columns: minmax(250px, 1fr) minmax(300px, 1.25fr) minmax(250px, 1fr);
+  gap: 10px;
+  height: 100%;
+  min-height: 0;
+}
+
+.b-col {
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 4px;
+  scrollbar-width: thin;
+}
+
+.b-stage {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding-right: 0;
+}
+
+.stage-wrap {
+  position: relative;
+  flex: 0 0 52%;
+  min-height: 200px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  background: #2b3038;
+}
+
+.stage-wrap.drop-over {
+  border-color: var(--accent-2);
+  box-shadow: 0 0 0 2px var(--accent-2) inset;
+}
+
+.stage-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  touch-action: none;
+}
+
+.stage-label,
+.stage-error {
+  position: absolute;
+  left: 8px;
+  top: 6px;
+  right: 8px;
+  font-size: 12px;
+  pointer-events: none;
+  text-shadow: 0 1px 2px #000;
+}
+
+.stage-label {
+  color: var(--accent-2);
+}
+
+.stage-error {
+  top: auto;
+  bottom: 26px;
+  color: var(--error);
+}
+
+.stage-hint {
+  position: absolute;
+  left: 8px;
+  bottom: 5px;
+  font-size: 10.5px;
+  color: var(--muted);
+  pointer-events: none;
+}
+
+.stage-controls {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 6px 4px 0 0;
+  scrollbar-width: thin;
+}
+
+.stage-tools {
+  margin-bottom: 2px;
+}
+
+.cat-tabs {
+  display: flex;
+  gap: 3px;
+  margin-bottom: 6px;
+}
+
+.cat-tabs button.active {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
+  gap: 5px;
+}
+
+.import-export {
+  margin: 12px 0 6px;
+  font-size: 12.5px;
+}
+
+.import-export summary {
+  cursor: pointer;
+  color: var(--muted);
+}
+
+.take-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  align-items: center;
+  margin: 6px 0;
+}
+
+.drag-chip {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 10px;
+  border: 1px dashed var(--accent-2);
+  color: var(--accent-2);
+  cursor: grab;
+  user-select: none;
+}
+
+.badge.mine {
+  border-color: var(--ok);
+  color: var(--ok);
+}
+
+@container (max-width: 820px) {
+  .builder {
+    grid-template-columns: minmax(220px, 1fr) minmax(260px, 1.2fr);
+    height: auto;
+  }
+
+  .b-insp {
+    grid-column: 1 / -1;
   }
 }
+
+input.mono {
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.pose-filter,
+.remix-expr {
+  width: 100%;
+  margin: 2px 0 6px;
+}
+
+.pose-section h4 .muted {
+  font-weight: 400;
+}
+
+.pose-card {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 3px;
+  background: rgba(255, 255, 255, 0.04);
+  cursor: pointer;
+  min-width: 0;
+}
+
+.pose-card:hover,
+.pose-card:focus-visible {
+  border-color: var(--muted);
+  outline: none;
+}
+
+.pose-card.selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent) inset;
+}
+
+.pose-card .thumb {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 176 / 208;
+  border-radius: 5px;
+  background: #2b3038;
+  object-fit: cover;
+}
+
+.pose-card .thumb.loading {
+  background: linear-gradient(110deg, #2b3038 30%, #363c45 50%, #2b3038 70%) 0 0 / 300% 100%;
+  animation: thumb-wait 1.4s linear infinite;
+}
+
+@keyframes thumb-wait {
+  to {
+    background-position: -150% 0;
+  }
+}
+
+.pc-name {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+  font-size: 10.5px;
+  line-height: 1.2;
+}
+
+.pc-name code {
+  font-family: var(--mono);
+  color: var(--accent);
+  overflow-wrap: anywhere;
+}
+
+.pc-name kbd,
+.pc-name .badge {
+  font-size: 9px;
+}
+
+.recipe-name {
+  font-family: var(--mono);
+  color: var(--accent);
+}
+
+.badge {
+  font-size: 10.5px;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid var(--accent-2);
+  color: var(--accent-2);
+}
+
+.qk-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(52px, 1fr));
+  gap: 3px;
+}
+
+.qk-tile {
+  position: relative;
+  min-height: 42px;
+  padding: 13px 2px 2px;
+  font-size: 10px;
+  letter-spacing: -0.2px;
+  line-height: 1.1;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.qk-tile .k {
+  position: absolute;
+  left: 4px;
+  top: 2px;
+  font-size: 9.5px;
+  font-family: var(--mono);
+  color: var(--accent);
+}
+
+.qk-tile.empty {
+  border-style: dashed;
+  color: var(--muted);
+}
+
+.qk-tile.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent) inset;
+}
+
+.qk-editor {
+  margin-top: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.25);
+}
+
+.crumbs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: baseline;
+  font-size: 12px;
+  margin-bottom: 6px;
+}
+
+.crumbs .sep {
+  color: var(--muted);
+}
+
+.crumbs b {
+  font-family: var(--mono);
+  font-weight: 500;
+}
+
+.recipe-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.recipe-name {
+  font-size: 16px;
+}
+
+.recipe-desc {
+  margin: 2px 0 4px;
+}
+
+a.pose-link {
+  color: var(--accent);
+  text-decoration: none;
+  border-bottom: 1px dotted var(--accent);
+}
+
+a.pose-link:hover {
+  border-bottom-style: solid;
+}
+
+a.chip-link {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--accent);
+  text-decoration: none;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0 6px;
+}
+
+a.chip-link:hover {
+  border-color: var(--accent);
+}
+
+.recipe-line {
+  border-left: 2px solid var(--line);
+  padding: 3px 0 3px 8px;
+  margin: 4px 0;
+}
+
+.recipe-line.bad {
+  border-left-color: var(--error);
+}
+
+.rl-code {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  word-break: break-word;
+}
+
+.rl-code .atom {
+  color: var(--accent-2);
+  cursor: help;
+}
+
+.rl-code .comb {
+  color: var(--ok);
+  cursor: help;
+}
+
+.tag {
+  font-family: system-ui, sans-serif;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 0 4px;
+  margin-right: 5px;
+}
+
+.tag.slot {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  margin-top: 2px;
+}
+
+.chip {
+  font-size: 10.5px;
+  padding: 0 6px;
+  border-radius: 8px;
+  background: rgba(127, 179, 230, 0.18);
+  color: var(--text);
+}
+
+table.params {
+  border-collapse: collapse;
+  font-size: 12px;
+  margin-top: 6px;
+  width: 100%;
+}
+
+table.params td {
+  padding: 1px 6px 1px 0;
+  vertical-align: top;
+}
+
+table.params td:last-child {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  word-break: break-word;
+}
+
+.swap-row {
+  display: grid;
+  grid-template-columns: 96px auto 1fr auto;
+  gap: 5px;
+  align-items: center;
+  margin: 3px 0;
+}
+
+.swap-row select {
+  min-width: 0;
+  width: 100%;
+}
+
+textarea.recipe-edit {
+  min-height: 160px;
+}
+
+details.recipe-source summary {
+  cursor: pointer;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+/* ------------------------------------------------------------ small screens */
 
 @media (max-width: 900px) {
   #rig {
@@ -836,11 +1558,6 @@ ul.models {
 
   #rig-side {
     height: 90px;
-  }
-
-  .hud-window {
-    top: auto;
-    height: 55%;
   }
 
   .slot {
