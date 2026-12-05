@@ -220,20 +220,20 @@ would no longer evaluate without it.
 
 ## Supports and grounding
 
-A pose states what carries the body; the solver puts those parts on the
-support surface. The solver grounds a figure in one of three ways (on its
-feet, on its seat, or on its lowest point), and `compose.ts` chooses from the
-supports:
+A pose states what carries the body, and the solver puts each of those
+parts on its surface: the seat on a chair or the floor, the knees, back or
+front on the floor, a hand flat on the floor. `compose.ts` passes the
+supports to the solver along with whether the pose sits:
 
 | Supports | Grounding |
 | --- | --- |
 | seat and feet | sits on a chair, bench, box or step under the figure (a table only if there is nothing else); stands if there is none |
 | seat only | sits on the floor |
-| knees, hands, back or front | the lowest body point rests on the floor, and the feet are laid on it (see "Resting limbs" in [posing-and-contact.md](posing-and-contact.md)) |
+| knees, hands, back or front | each of those parts rests on the floor; the feet rest on it where they reach (see "Resting limbs" in [posing-and-contact.md](posing-and-contact.md)) |
 | feet only | stands; each foot is planted according to its height above the floor ([posing-and-contact.md](posing-and-contact.md)) |
 
-Hands, knees, back and front are not planted one by one. A plank rests on its
-lowest points, which are the hands and the feet.
+A kneeling pose on one knee holds that knee on the floor; a plank holds both
+palms flat on the floor and rests the feet on their toes.
 
 ## Foot roll
 
@@ -334,8 +334,7 @@ any of them.
 ## Status and limits
 
 - There is no `look` atom yet. A figure's gaze is set with the `look` command.
-- Hands, knees, back and front are not planted one by one (see Supports and
-  grounding).
+- Support weights between 0 and 1 are treated as full supports.
 - `skate_stride` is built on `gait` and reads more like a crouched walk than a
   skating push.
 - In the walk, both feet are on the ground for about 5% of the cycle around

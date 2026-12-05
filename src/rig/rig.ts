@@ -45,6 +45,31 @@ const BALL_ALONG = 0.7;
 
 /** Torso segments whose capsule radius is the body's depth, not its width. */
 const DEPTH_CAPSULES = new Set(['spine_mid', 'chest']);
+/** Canonical bones of the pelvis and spine (for gear hanging from the waist). */
+const TORSO_BONES = new Set(['hips', 'spine', 'spine_mid', 'chest']);
+/**
+ * Pelvis or spine skin this far (share of 1.75 m) below the hip joints is
+ * gear hanging from the waist, not body (see analyzeSkin).
+ */
+const HANGING_GEAR_BELOW = 0.15;
+/**
+ * Pelvis skin below the hip joints and this far (share of 1.75 m) beyond
+ * them sideways is gear on a belt (holsters and hammers reach 13 to 15 cm;
+ * hips and clothing stay within 9 cm on the bundled models).
+ */
+const BELT_GEAR_SIDE = 0.11;
+/** Pelvis skin this far (share of 1.75 m) beyond the hip joints sideways is not sat on. */
+const SEAT_SIDE_MARGIN = 0.09;
+
+/**
+ * Spacing of the solver's skin samples per region, as a share of the
+ * figure's height scale (1.75 m): one vertex kept per cell of this size.
+ * Fine where a contact's lowest point matters (feet, hands), coarser on the
+ * body, which only has to stay out of the floor.
+ */
+const SKIN_CELL: Record<ContactSet, number> = {
+  l_foot: 0.006, r_foot: 0.006, l_hand: 0.012, r_hand: 0.012, seat: 0.015, body: 0.025,
+};
 
 function segmentDistance(p: Vector3, a: Vector3, b: Vector3): number {
   const ab = b.clone().sub(a);
@@ -227,7 +252,10 @@ export class Rig {
     }
     const ankle = (s: 'l' | 'r'): number => Math.max(0.02, restPos.get(`${s}_foot`)?.y ?? 0.08);
 
-    this.data = { bones, order, ends, height: targetHeight, headSize, ankleHeight: { l: ankle('l'), r: ankle('r') }, capsules: new Map(), soles: new Map() };
+    this.data = {
+      bones, order, ends, height: targetHeight, headSize, ankleHeight: { l: ankle('l'), r: ankle('r') }, capsules: new Map(), soles: new Map(),
+      skin: { bones: [], helpers: [], samples: [], regions: new Map() },
+    };
     this.analyzeSkin(model, restPos);
 
     // helper "half joint" bones (see makehuman.ts) follow half of a joint's rotation
@@ -278,6 +306,24 @@ export class Rig {
     };
     const dists = new Map<string, number[]>();
     const hipsY = restPos.get('hips')?.y ?? 0;
+    // Gear hanging from the waist (a hammer on a tool belt, a holster, a
+    // tunic's hem): skin that moves with the pelvis or spine but hangs well
+    // below the hip joints, where the body itself is skinned to the thighs.
+    // It is neither seat nor body for contact: a hammer taken as the lowest
+    // point of the seat held a seated worker up off the beam he sat on.
+    const thighJointY = Math.min(restPos.get('l_thigh')?.y ?? hipsY, restPos.get('r_thigh')?.y ?? hipsY);
+    const thighJointX = Math.max(Math.abs((restPos.get('l_thigh')?.x ?? 0) - (restPos.get('hips')?.x ?? 0)), Math.abs((restPos.get('r_thigh')?.x ?? 0) - (restPos.get('hips')?.x ?? 0)));
+    // Also gear on a belt beside the hips (a holster, a hammer's head): such
+    // skin below the hip joints and far out to the side of them
+    const hangingGear = (canon: string, p: Vector3): boolean => {
+      if (!TORSO_BONES.has(canon)) {
+        return false;
+      }
+      const sc = this.data.height / 1.75;
+      const below = p.y < thighJointY - HANGING_GEAR_BELOW * sc;
+      const beside = p.y < thighJointY - 0.02 * sc && Math.abs(p.x - (restPos.get('hips')?.x ?? 0)) > thighJointX + BELT_GEAR_SIDE * sc;
+      return below || beside;
+    };
     // upper 40% of the thigh (rest pose, legs straight down)
     const seatThighLimit = (side: string | null): number => {
       const hip = side === null ? undefined : restPos.get(`${side}_thigh`);
@@ -318,6 +364,108 @@ export class Rig {
     }
     const footHalfWidth = 0.06 * (this.data.height / 1.75);
     const v = new Vector3();
+
+    // skin samples for the solver (RigData.skin), one per cell of each region
+    const skin = this.data.skin;
+    const boneIndex = new Map<string, number>();
+    const cells = new Map<ContactSet, Set<string>>();
+    const scale = this.data.height / 1.75;
+    const indexOf = (name: string): number => {
+      let bi = boneIndex.get(name);
+      if (bi === undefined) {
+        bi = skin.bones.length;
+        skin.bones.push(name);
+        boneIndex.set(name, bi);
+      }
+      return bi;
+    };
+    // half-joint helper bones (makehuman.ts): their own rest frame and pivot
+    const helperIndex = new Map<Object3D, number | null>();
+    const helperOf = (bone: Object3D): number | null => {
+      const known = helperIndex.get(bone);
+      if (known !== undefined) {
+        return known;
+      }
+      let result: number | null = null;
+      const halfOf = bone.userData['halfOf'];
+      const child = typeof halfOf === 'string' ? model.getObjectByName(halfOf) : undefined;
+      const parentCanon = canonOf(bone.parent);
+      const childCanon = child === undefined ? null : canonOf(child);
+      const childData = childCanon === null ? undefined : this.data.bones.get(childCanon);
+      if (child !== undefined && parentCanon !== null && this.data.bones.has(parentCanon) && childCanon !== null && childData !== undefined) {
+        const rest = bone.getWorldQuaternion(new Quaternion());
+        result = skin.helpers.length;
+        skin.helpers.push({
+          parent: indexOf(parentCanon),
+          child: indexOf(childCanon),
+          g: rest.multiply(childData.restQuat.clone().invert()),
+          pivot: bone.getWorldPosition(new Vector3()),
+        });
+      }
+      helperIndex.set(bone, result);
+      return result;
+    };
+    const addSample = (set: ContactSet, mesh: SkinnedMesh, si: BufferAttribute, sw: BufferAttribute, i: number, p: Vector3): void => {
+      const cell = SKIN_CELL[set] * scale;
+      const key = `${Math.floor(p.x / cell)},${Math.floor(p.y / cell)},${Math.floor(p.z / cell)}`;
+      let taken = cells.get(set);
+      if (taken === undefined) {
+        taken = new Set();
+        cells.set(set, taken);
+      }
+      if (taken.has(key)) {
+        return;
+      }
+      // what moves the vertex: canonical bones (by index into skin.bones) and
+      // half-joint helper bones (by -(index into skin.helpers) - 1). A vertex
+      // moved largely by the skirt bones is garment cloth (see prepare.ts),
+      // not a body contact, and is left out: those bones turn about the hips
+      // by the legs' average, which the leg bones do not reproduce once the
+      // legs bend
+      const weights = new Map<number, number>();
+      const pivots = new Map<number, Vector3>();
+      let garmentWeight = 0;
+      for (let k = 0; k < 4; k++) {
+        const w = sw.getComponent(i, k);
+        const bone = mesh.skeleton.bones[si.getComponent(i, k)];
+        if (w <= 0 || bone === undefined) {
+          continue;
+        }
+        const h = helperOf(bone);
+        if (h !== null) {
+          weights.set(-h - 1, (weights.get(-h - 1) ?? 0) + w);
+          pivots.set(-h - 1, skin.helpers[h]?.pivot ?? new Vector3());
+          continue;
+        }
+        const c = canonOf(bone);
+        if (c === 'skirt_upper' || c === 'skirt_lower') {
+          garmentWeight += w;
+        } else if (c !== null && this.data.bones.has(c)) {
+          const bi = indexOf(c);
+          weights.set(bi, (weights.get(bi) ?? 0) + w);
+          pivots.set(bi, this.data.bones.get(c)?.restPos ?? new Vector3());
+        }
+      }
+      const total = [...weights.values()].reduce((a, b) => a + b, 0);
+      if (total <= 1e-6 || garmentWeight > 0.25 * (total + garmentWeight)) {
+        return;
+      }
+      taken.add(key);
+      const sample = { bones: [] as number[], weights: [] as number[], local: [] as Vector3[] };
+      for (const [index, w] of weights) {
+        sample.bones.push(index);
+        sample.weights.push(w / total);
+        sample.local.push(p.clone().sub(pivots.get(index) ?? new Vector3()));
+      }
+      let list = skin.regions.get(set);
+      if (list === undefined) {
+        list = [];
+        skin.regions.set(set, list);
+      }
+      list.push(skin.samples.length);
+      skin.samples.push(sample);
+    };
+
     for (const mesh of meshes) {
       const boneCanon = mesh.skeleton.bones.map((b) => canonOf(b));
       const pos = mesh.geometry.getAttribute('position') as BufferAttribute;
@@ -358,21 +506,37 @@ export class Rig {
           }
         }
         // hands and feet are measured separately: they are placed by IK
+        const garment = canon === 'skirt_upper' || canon === 'skirt_lower';
         if (side !== null && (part === 'foot' || part === 'toes')) {
           add(`${side}_foot`, mesh, i);
+          addSample(`${side}_foot`, mesh, si, sw, i, v);
         } else if (side !== null && (part === 'hand' || /^(thumb|index|middle|ring|pinky)\d$/.test(part))) {
           add(`${side}_hand`, mesh, i);
-        } else if (i % 5 === 0) {
-          add('body', mesh, i);
+          addSample(`${side}_hand`, mesh, si, sw, i, v);
+        } else {
+          if (i % 5 === 0) {
+            add('body', mesh, i);
+          }
+          // the solver's body samples leave out loose garment cloth and gear
+          // hanging from the waist
+          if (!garment && !hangingGear(canon, v)) {
+            addSample('body', mesh, si, sw, i, v);
+          }
         }
         // the seat: buttocks and the back of the upper thigh. Not the whole
-        // thigh: with sloping thighs the knee end would hang below the seat
-        if (v.y < hipsY && (canon === 'hips' || (part === 'thigh' && v.y > seatThighLimit(side)))) {
+        // thigh: with sloping thighs the knee end would hang below the seat.
+        // Pelvis skin out past the thighs' outer edge (belt pouches) or
+        // hanging below the hips (gear) is not sat on
+        const besideThighs = Math.abs(v.x - (restPos.get('hips')?.x ?? 0)) > thighJointX + SEAT_SIDE_MARGIN * (this.data.height / 1.75);
+        const pelvisSeat = canon === 'hips' && !hangingGear(canon, v) && !besideThighs;
+        if (v.y < hipsY && (pelvisSeat || (part === 'thigh' && v.y > seatThighLimit(side)))) {
           add('seat', mesh, i);
+          addSample('seat', mesh, si, sw, i, v);
         }
         // a robe sat on: its upper part, as for the thighs
         if (canon === 'skirt_upper' && v.y < hipsY && v.y > Math.min(seatThighLimit('l'), seatThighLimit('r'))) {
           add('seat', mesh, i);
+          addSample('seat', mesh, si, sw, i, v);
         }
         const to = segEnd.get(canon);
         const a = restPos.get(canon);

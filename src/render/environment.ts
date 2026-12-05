@@ -15,44 +15,67 @@ function box(w: number, h: number, d: number, x: number, y: number, z: number, m
   return m;
 }
 
-export function buildProp(p: Prop, mat: Material): Group {
-  const g = new Group();
-  g.name = `prop:${p.id}`;
-  g.userData['propId'] = p.id;
+/** A solid part of a prop: a box with its size and centre in the prop's own frame. */
+export interface PropPart {
+  size: [number, number, number];
+  center: [number, number, number];
+  /** a top a foot can stand on (a box, a step, a bench seat) */
+  standable: boolean;
+}
+
+/**
+ * The solid parts of a prop, in its own frame (origin on the floor at its
+ * centre, before its turn). The mesh is built from them, and the solver
+ * keeps hands out of them and lets feet stand on the standable ones, so
+ * what is drawn and what the figure touches are the same.
+ */
+export function propParts(p: Prop): PropPart[] {
   const [w, h, d] = p.size;
+  const part = (pw: number, ph: number, pd: number, x: number, y: number, z: number, standable = false): PropPart => ({ size: [pw, ph, pd], center: [x, y, z], standable });
+  const parts: PropPart[] = [];
   switch (p.kind) {
     case 'chair': {
       const seatH = Math.min(h, 0.46);
       const t = 0.04;
-      g.add(box(w, t, d, 0, seatH - t / 2, 0, mat));
-      g.add(box(w, h - seatH, t, 0, seatH + (h - seatH) / 2, -d / 2 + t / 2, mat));
+      parts.push(part(w, t, d, 0, seatH - t / 2, 0));
+      parts.push(part(w, h - seatH, t, 0, seatH + (h - seatH) / 2, -d / 2 + t / 2));
       for (const sx of [-1, 1]) {
         for (const sz of [-1, 1]) {
-          g.add(box(t, seatH - t, t, sx * (w / 2 - t / 2), (seatH - t) / 2, sz * (d / 2 - t / 2), mat));
+          parts.push(part(t, seatH - t, t, sx * (w / 2 - t / 2), (seatH - t) / 2, sz * (d / 2 - t / 2)));
         }
       }
       break;
     }
     case 'bench': {
       const t = 0.05;
-      g.add(box(w, t, d, 0, h - t / 2, 0, mat));
+      parts.push(part(w, t, d, 0, h - t / 2, 0, true));
       for (const sx of [-1, 1]) {
-        g.add(box(0.06, h - t, d * 0.9, sx * (w / 2 - 0.15), (h - t) / 2, 0, mat));
+        parts.push(part(0.06, h - t, d * 0.9, sx * (w / 2 - 0.15), (h - t) / 2, 0));
       }
       break;
     }
     case 'table': {
       const t = 0.04;
-      g.add(box(w, t, d, 0, h - t / 2, 0, mat));
+      parts.push(part(w, t, d, 0, h - t / 2, 0));
       for (const sx of [-1, 1]) {
         for (const sz of [-1, 1]) {
-          g.add(box(0.05, h - t, 0.05, sx * (w / 2 - 0.06), (h - t) / 2, sz * (d / 2 - 0.06), mat));
+          parts.push(part(0.05, h - t, 0.05, sx * (w / 2 - 0.06), (h - t) / 2, sz * (d / 2 - 0.06)));
         }
       }
       break;
     }
     default:
-      g.add(box(w, h, d, 0, h / 2, 0, mat));
+      parts.push(part(w, h, d, 0, h / 2, 0, p.kind === 'box' || p.kind === 'step'));
+  }
+  return parts;
+}
+
+export function buildProp(p: Prop, mat: Material): Group {
+  const g = new Group();
+  g.name = `prop:${p.id}`;
+  g.userData['propId'] = p.id;
+  for (const part of propParts(p)) {
+    g.add(box(part.size[0], part.size[1], part.size[2], part.center[0], part.center[1], part.center[2], mat));
   }
   g.position.set(p.x, 0, p.z);
   g.rotation.y = p.facing * DEG;

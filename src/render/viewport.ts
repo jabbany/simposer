@@ -12,25 +12,30 @@ import { BokehPass } from 'three/examples/jsm/postprocessing/BokehPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { CSS2DObject, CSS2DRenderer } from 'three/examples/jsm/renderers/CSS2DRenderer.js';
 import type { CameraSpec, Figure, Prop, SceneDoc, TargetRef } from '../dsl/types.ts';
+import { touchesOthers } from '../dsl/types.ts';
 import { bodyParams } from '../dsl/geometry.ts';
 import type { Effector, GroundKind, RenderStyle } from '../dsl/vocab.ts';
 import { PARTS } from '../dsl/vocab.ts';
 import { solveOnRig } from '../rig/posing.ts';
 import { libraryFor } from '../pose/lang/library.ts';
-import { composePose } from '../pose/lang/compose.ts';
+import { composePose, isGaitPose } from '../pose/lang/compose.ts';
 import type { ComposedPose } from '../pose/lang/compose.ts';
 import { handShapeChannels } from '../pose/lang/channels.ts';
-import type { ReachTarget, SolveInput, SolveOutput, Support } from '../pose/solve.ts';
+import type { Box, ReachTarget, SolveInput, SolveOutput, Support } from '../pose/solve.ts';
 import { LANDMARK_BY_NAME } from '../pose/landmarks.ts';
+import { bodyCapsules } from '../pose/collision.ts';
 import type { Catalog } from '../rig/catalog.ts';
 import { Rig } from '../rig/rig.ts';
 import { CameraController } from './cameraController.ts';
 import type { CameraPose } from './cameraController.ts';
-import { buildGround, buildProp } from './environment.ts';
+import { buildGround, buildProp, propParts } from './environment.ts';
 import { FIGURE_COLOR, SELECTED_COLOR, figureDepthMaterial, figureMaterial, propMaterial } from './materials.ts';
 
 const DEG = Math.PI / 180;
-
+/** Figures within this distance (meters) of another count as bodies its hands keep out of. */
+const OTHERS_RANGE = 2.5;
+/** Other figures' capsules are slimmed by this factor: rough shapes should not hold a hand off the skin. */
+const OTHERS_SLIM = 0.85;
 interface FigureView {
   id: string;
   key: string;
@@ -111,10 +116,14 @@ export class Viewport {
   private lastTime = performance.now();
   private frameRect = { x: 0, y: 0, w: 1, h: 1 };
 
-  constructor(container: HTMLElement, catalog: Catalog, events: ViewportEvents) {
+  /** the pose solver (another can be passed in to compare solvers side by side) */
+  private readonly solver: (rig: Rig, input: SolveInput) => SolveOutput;
+
+  constructor(container: HTMLElement, catalog: Catalog, events: ViewportEvents, solver: (rig: Rig, input: SolveInput) => SolveOutput = solveOnRig) {
     this.container = container;
     this.catalog = catalog;
     this.events = events;
+    this.solver = solver;
     this.renderer = new WebGLRenderer({ antialias: true });
     this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio));
     this.renderer.outputColorSpace = SRGBColorSpace;
@@ -526,6 +535,38 @@ export class Viewport {
     this.rebuildPartLabels();
   }
 
+  /**
+   * The bodies of the solved figures this one reaches (within reach of its
+   * hands), as capsules in its character space, slightly slimmed: the
+   * capsules are rough and a hand resting on skin should not be held off it.
+   */
+  private othersNear(v: FigureView): { a: Vector3; b: Vector3; r: number; figure: string }[] {
+    const out: { a: Vector3; b: Vector3; r: number; figure: string }[] = [];
+    const here = v.root.getWorldPosition(new Vector3());
+    const me = this.doc?.figures.find((f) => f.id === v.id);
+    for (const o of this.figures.values()) {
+      if (o === v || o.rig === null || o.solved === null || o.root.getWorldPosition(new Vector3()).distanceTo(here) > OTHERS_RANGE) {
+        continue;
+      }
+      // only figures this one reaches: the hand reaching a figure rests on
+      // its skin; a figure being reached does not move out of the way of the
+      // hands reaching it (they would push each other apart)
+      const reachesO = me !== undefined && Object.values(me.reaches).some((t) => (t.kind === 'part' || t.kind === 'figure') && t.figure === o.id);
+      if (!reachesO) {
+        continue;
+      }
+      for (const c of bodyCapsules(o.rig.data, o.solved.quats, o.solved.hipsDelta)) {
+        out.push({
+          a: v.root.worldToLocal(o.root.localToWorld(c.a.clone())),
+          b: v.root.worldToLocal(o.root.localToWorld(c.b.clone())),
+          r: c.r * OTHERS_SLIM,
+          figure: o.id,
+        });
+      }
+    }
+    return out;
+  }
+
   private solveFigure(f: Figure): void {
     const v = this.figures.get(f.id);
     if (v === undefined || v.rig === null) {
@@ -575,6 +616,8 @@ export class Viewport {
         point: v.root.worldToLocal(loc.pos.clone()),
         selfPart: null,
         normal: normal === null ? null : normal.clone().applyQuaternion(invQ),
+        // a part of another figure: the solver holds a limb from any side
+        ...(tg.kind === 'part' ? { figurePart: tg.part, figure: tg.figure } : {}),
       };
     }
     let look: Vector3 | null = null;
@@ -592,10 +635,15 @@ export class Viewport {
       ground: pose.ground,
       lift: pose.lift,
       sit: pose.sit,
+      gait: isGaitPose(libraryFor(this.doc?.poses ?? []), f.pose),
+      touching: touchesOthers(this.doc?.figures ?? [], f),
+      others: this.othersNear(v),
+      supports: pose.supports,
       support: this.supportUnder(f, pose.sit),
+      ...this.propBoxes(f, v.root),
     };
-    // solve, apply, then correct contacts by measuring the deformed skin
-    const out = solveOnRig(v.rig, input);
+    // solve and apply (contacts are placed with the rig's skin samples)
+    const out = this.solver(v.rig, input);
     v.solved = out;
     v.root.traverse((o) => {
       const sm = o as SkinnedMesh;
@@ -609,6 +657,40 @@ export class Viewport {
     if (top !== undefined) {
       v.nameTag.position.copy(top.pos).add(new Vector3(0, 0.18, 0));
     }
+  }
+
+  /**
+   * The solid parts of nearby props in a figure's character space: all of
+   * them as obstacles for the arms and hands, and the standable tops (boxes,
+   * steps, bench seats) as surfaces a single foot can step onto.
+   */
+  private propBoxes(f: Figure, root: Object3D): { obstacles: Box[]; surfaces: Box[] } {
+    const obstacles: Box[] = [];
+    const surfaces: Box[] = [];
+    const reach = bodyParams(f).height * 1.2;
+    root.updateMatrixWorld();
+    const figureYaw = this.facingRad(f);
+    for (const p of this.doc?.props ?? []) {
+      const yaw = p.facing * DEG;
+      const c = Math.cos(yaw);
+      const s = Math.sin(yaw);
+      for (const part of propParts(p)) {
+        const [lx, ly, lz] = part.center;
+        // prop frame to world: turn by the prop's facing about +Y, then move
+        const world = new Vector3(p.x + c * lx + s * lz, ly, p.z - s * lx + c * lz);
+        const half = new Vector3(part.size[0] / 2, part.size[1] / 2, part.size[2] / 2);
+        // parts out of reach do not matter
+        if (Math.hypot(world.x - f.x, world.z - f.z) > reach + half.length()) {
+          continue;
+        }
+        const box: Box = { center: root.worldToLocal(world.clone()), half, yaw: yaw - figureYaw };
+        obstacles.push(box);
+        if (part.standable) {
+          surfaces.push(box);
+        }
+      }
+    }
+    return { obstacles, surfaces };
   }
 
   /**

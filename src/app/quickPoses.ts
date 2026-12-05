@@ -1,4 +1,5 @@
-// The quick pose keys 1 to 9 of the action bar. Each key holds a label and a
+// The quick pose keys 1 to 9 (the Actions panel; set in the Settings
+// window). Each key holds a label and a
 // pose expression (`walk`, `layer(kneel, only(wave, arms))`), so a remix
 // made in the pose builder works in any scene. A key that names a pose the
 // scene defines works only in scenes that define it. Kept per browser, not

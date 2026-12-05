@@ -116,3 +116,10 @@ export function emptyScene(): SceneDoc {
 export function cloneScene(doc: SceneDoc): SceneDoc {
   return structuredClone(doc);
 }
+
+/** Whether a figure reaches another figure or is reached by one (weight can pass between them). */
+export function touchesOthers(figures: Figure[], f: Figure): boolean {
+  const onFigure = (t: TargetRef, id: string): boolean => (t.kind === 'figure' || t.kind === 'part') && t.figure === id;
+  const reachesOther = Object.values(f.reaches).some((t) => (t.kind === 'figure' || t.kind === 'part') && t.figure !== f.id);
+  return reachesOther || figures.some((o) => o.id !== f.id && Object.values(o.reaches).some((t) => onFigure(t, f.id)));
+}

@@ -191,6 +191,12 @@ updates that prop. Kinds and default sizes (width x height x depth, meters):
 
 A figure placed over a box, step or table stands on top of it. A figure with a
 sitting pose (`sit_chair`) placed at a chair, bench, box or step sits on it.
+A single foot over a box, step or bench (no higher than about a third of the
+figure's height) stands on it while the other foot stays on the floor.
+Hands and arms stay out of props: `reach amy right_hand to table` puts the
+palm flat on the table top, bending at the waist if the table is out of
+arm's reach, and `reach amy left_foot to step` stands that foot level on the
+step.
 
 ### Camera
 
@@ -474,8 +480,8 @@ the other supports and the lift.
 
 What a whole-body pose states with `support` decides how it is grounded:
 `seat` with `feet` sits on a seat if one is there; `seat` alone sits on the
-floor; `knees`, `hands`, `back` or `front` rest the lowest body point on the
-floor; `feet` alone stands.
+floor; `knees`, `hands`, `back` or `front` rest those parts on the floor
+(hands flat), with the feet resting where they reach; `feet` alone stands.
 
 ### 6.5 Blends
 

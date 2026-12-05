@@ -25,13 +25,16 @@
           <section id="target-frame" class="hud-box" aria-label="Selected figure"></section>
 
           <section id="rig" class="hud-box" aria-label="Camera rig">
-            <header class="rig-head">
-              <span class="rig-title">Camera</span>
-              <span id="rig-shot"></span>
-            </header>
-            <canvas id="rig-plan" aria-label="Top view of the camera and scene"></canvas>
-            <canvas id="rig-side" aria-label="Side view of the camera height and tilt"></canvas>
-            <div id="rig-readout"></div>
+            <!-- moved into the Camera window while it is open (hud.ts dockRig) -->
+            <div id="rig-body">
+              <header class="rig-head">
+                <span class="rig-title">Camera</span>
+                <span id="rig-shot"></span>
+              </header>
+              <canvas id="rig-plan" aria-label="Top view of the camera and scene"></canvas>
+              <canvas id="rig-side" aria-label="Side view of the camera height and tilt"></canvas>
+              <div id="rig-readout"></div>
+            </div>
           </section>
 
           <section id="chat" class="hud-box" aria-label="Describe changes">
@@ -49,9 +52,11 @@
           </section>
 
           <div id="bottom-center">
-            <div id="actionbar" aria-label="Actions" data-grip-host></div>
+            <div id="shortcutbar" aria-label="Shortcuts" data-grip-host></div>
             <div id="hints"></div>
           </div>
+
+          <section id="actions" class="hud-box" aria-label="Actions: quick pose keys"></section>
 
           <div id="toolbar">
             <button id="snapshot" class="primary" title="Save the framed view as an image (P)">Snapshot <kbd>P</kbd></button>

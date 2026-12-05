@@ -1,6 +1,6 @@
 // Panels: the boxes and windows of the interface, each placed, shown and
 // hidden on its own. Boxes are the fixed HUD pieces (selected figure, chat,
-// camera rig, action bar, toolbar, help, panels menu); windows (figure,
+// camera rig, shortcut bar, Actions panel, toolbar, help, panels menu); windows (figure,
 // poses, camera, scene, settings) have a title bar and can be resized by
 // their corner handle.
 //
@@ -125,7 +125,7 @@ export class PanelManager {
 
   /**
    * Give every box its grip again; boxes that redraw their content lose it.
-   * A box whose visible frame is a child (the action bar inside its panel,
+   * A box whose visible frame is a child (the shortcut bar inside its panel,
    * which also holds the hints) marks that child `data-grip-host`.
    */
   private ensureGrips(): void {

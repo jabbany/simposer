@@ -79,7 +79,7 @@ with avatar data) and `.fbx`.
 | Mannequins | `mannequiny` | [Mannequiny](https://opengameart.org/content/mannequiny-the-open-3d-mannequin) by GDQuest, Luciano Munoz and contributors, CC-BY 4.0 |
 | Anime (VRoid) | `anime_girl` (Sendagaya Shino), `anime_boy` (Sakurada Fumiriya) | VRoid Project (pixiv) sample models, via [OpenGameArt](https://opengameart.org/content/vroid-studio-cc0-models). Not a Creative Commons licence: the licence embedded in the files is VRoid Hub's, with every permission granted (redistribution, modification and commercial use allowed, credit not required) |
 | Low-poly (Quaternius) | `lowpoly_businessman`, `lowpoly_woman`, `lowpoly_king` | Quaternius on [Poly Pizza](https://poly.pizza), CC0 |
-| Prototype only (Mixamo) | `xbot`, `michelle`, `soldier` | three.js examples, Mixamo-derived. Mixamo's terms do not allow redistributing its raw files; they should be replaced before a wider release |
+| Prototype only (Mixamo) | `xbot`, `michelle`, `soldier` | three.js examples, Mixamo-derived. Mixamo's terms do not allow redistributing its raw files; they should be replaced before a wider release, along with the example scenes that use them (`src/app/examples.ts`: the running crowd, the cafe, the models-and-poses sampler) |
 
 Long garments (abaya, thobe, kurta, apron, long dresses, skirts, coat tails)
 are moved onto skirt bones when a model is loaded, so they hang and swing as

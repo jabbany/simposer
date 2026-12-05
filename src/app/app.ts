@@ -33,10 +33,14 @@ import { checkbox, h, selectField, slider } from '../ui/dom.ts';
 import { Hud, WINDOW_IDS } from '../ui/hud.ts';
 import type { HudHost, WindowId } from '../ui/hud.ts';
 import { PoseGallery } from '../ui/poseGallery.ts';
+import { QuickKeyEditor } from '../ui/quickKeys.ts';
+import { libraryEmpty, libraryIO, librarySearch, librarySection, libraryTabs, matchesFilter, SectionState } from '../ui/library.ts';
 import { FigureWindow } from '../ui/figureWindow.ts';
 import type { LibraryItem } from '../ui/figureWindow.ts';
 import { Vector2 } from 'three';
 import { EXAMPLES } from './examples.ts';
+import { SCENE_LIBRARY, SCENE_SECTIONS } from './sceneLibrary.ts';
+import type { SceneCategory } from './sceneLibrary.ts';
 import type { Example } from './examples.ts';
 import { History } from './history.ts';
 import type { EntrySource } from './history.ts';
@@ -64,6 +68,11 @@ interface TransientEntry {
 
 const LS_SCENE = 'simposer.scene';
 const LS_SETTINGS = 'simposer.settings';
+/** The tabs of the Settings window. */
+type SettingsTab = 'general' | 'keys' | 'panels' | 'model' | 'credits';
+
+/** The example scene shown on a first visit (no scene saved in the browser). */
+const DEFAULT_EXAMPLE = 'Models and poses';
 
 function loadSettings(): Settings {
   const base: Settings = { provider: { ...PROVIDER_DEFAULTS.none, apiKey: '' }, showNames: true, showParts: false, showThirds: true, horizon: 'interact' };
@@ -107,6 +116,13 @@ export class App implements HudHost {
   private quickPoses: QuickPoses = loadQuickPoses();
   private readonly gallery: PoseGallery;
   private readonly figureWindow: FigureWindow;
+  private readonly quickKeyEditor: QuickKeyEditor;
+  /** the Settings window's open tab */
+  private settingsTab: SettingsTab = 'general';
+  /** the scene library's search, tab and collapsed sections */
+  private sceneFilter = '';
+  private sceneCategory: 'all' | SceneCategory = 'all';
+  private readonly sceneSections = new SectionState('scenes');
 
   private readonly promptEl = $('prompt') as HTMLTextAreaElement;
   private readonly logEl = $('chat-log');
@@ -139,18 +155,27 @@ export class App implements HudHost {
       runDelta: (delta, desc) => this.commit(delta, 'ui', desc),
       getQuickPoses: () => this.getQuickPoses(),
       setQuickPose: (i, qp) => this.setQuickPose(i, qp),
-      resetQuickPoses: () => {
-        this.quickPoses = defaultQuickPoses();
-        saveQuickPoses(this.quickPoses);
-        this.hud.refresh();
-        this.renderPanel();
-      },
       savePersonal: (defs) => this.savePersonal(defs),
       removePersonal: (name) => this.removePersonal(name),
       importPersonal: (text) => this.importPersonal(text),
       download: (text, name) => this.downloadText(text, name),
       rerender: () => this.renderWindow('poses', true),
       status: (m, err) => this.status(m, err),
+    });
+    this.quickKeyEditor = new QuickKeyEditor({
+      getQuickPoses: () => this.getQuickPoses(),
+      setQuickPose: (i, qp) => this.setQuickPose(i, qp),
+      resetQuickPoses: () => this.resetQuickPoses(),
+      library: () => libraryFor(this.doc.poses),
+      openInPoses: (pose) => {
+        const err = this.gallery.loadOnStage(pose);
+        if (err !== null) {
+          this.status(err, true);
+          return;
+        }
+        this.hud.openWindow('poses');
+      },
+      rerender: () => this.renderWindow('settings', true),
     });
     this.figureWindow = new FigureWindow({
       catalog,
@@ -204,7 +229,8 @@ export class App implements HudHost {
         return;
       }
     }
-    const first = EXAMPLES[0];
+    // with no saved scene, the app opens on the models-and-poses sampler
+    const first = EXAMPLES.find((e) => e.label === DEFAULT_EXAMPLE) ?? EXAMPLES[0];
     if (first !== undefined) {
       this.runExample(first.delta, first.request, true);
     } else {
@@ -280,7 +306,7 @@ export class App implements HudHost {
   private runExampleScene(ex: Example): void {
     const r = ex.refines;
     if (r !== undefined && !this.doc.figures.some((f) => f.id === r.figure)) {
-      const base = EXAMPLES.find((e) => e.label === r.example);
+      const base = SCENE_LIBRARY.find((e) => e.label === r.example);
       if (base === undefined || !this.runExample(base.delta, base.request, base.fresh)) {
         return;
       }
@@ -369,9 +395,22 @@ export class App implements HudHost {
     }
   }
 
-  openPoseGallery(editKey: number | null): void {
-    this.gallery.editKey(editKey);
-    this.hud.openWindow('poses');
+  resetQuickPoses(): void {
+    this.quickPoses = defaultQuickPoses();
+    saveQuickPoses(this.quickPoses);
+    this.hud.refresh();
+    this.renderPanel();
+  }
+
+  /** Open the Settings window on the quick keys, editing one of them if given. */
+  openQuickKeys(editKey: number | null): void {
+    this.quickKeyEditor.editing = editKey;
+    this.settingsTab = 'keys';
+    if (this.hud.isOpen('settings')) {
+      this.renderWindow('settings', true);
+    }
+    this.hud.openWindow('settings');
+    this.hud.windowBody('settings')?.querySelector('.qk-settings')?.scrollIntoView({ block: 'nearest' });
   }
 
   // ------------------------------------------------------------------ my poses
@@ -820,6 +859,12 @@ export class App implements HudHost {
       return;
     }
     const scroll = p.scrollTop;
+    // columns that scroll on their own (marked data-scroll-key) keep their
+    // place too
+    const kept = new Map<string, number>();
+    for (const el of p.querySelectorAll<HTMLElement>('[data-scroll-key]')) {
+      kept.set(el.dataset['scrollKey'] ?? '', el.scrollTop);
+    }
     p.replaceChildren();
     switch (id) {
       case 'scene':
@@ -833,6 +878,12 @@ export class App implements HudHost {
         break;
     }
     p.scrollTop = scroll;
+    for (const el of p.querySelectorAll<HTMLElement>('[data-scroll-key]')) {
+      const top = kept.get(el.dataset['scrollKey'] ?? '');
+      if (top !== undefined) {
+        el.scrollTop = top;
+      }
+    }
   }
 
   private renderScenePanel(p: HTMLElement): void {
@@ -852,20 +903,55 @@ export class App implements HudHost {
       ta.blur();
       this.setDoc(r.doc);
     };
-    p.append(
-      h('h3', {}, 'Example scenes'),
-      h('div', { class: 'btns' }, ...EXAMPLES.map((ex) => h('button', { class: 'small', title: ex.request, onclick: () => this.runExampleScene(ex) }, ex.label))),
+    const editor = h('div', { class: 'scene-editor' },
       h('h3', {}, 'Scene script'),
       h('p', { class: 'muted' }, 'The whole scene as readable commands. Edit and press Apply; it follows the same rules as chat commands.'),
       ta,
       h('div', { class: 'row' },
         h('button', { class: 'primary', onclick: apply }, 'Apply script'),
-        h('button', { onclick: () => this.downloadText(serializeScene(this.doc), `${slug(this.doc.title)}.scene.txt`) }, 'Export'),
-        h('button', { onclick: () => this.importScene() }, 'Import'),
         h('button', { onclick: () => this.runExample('title "Untitled"', 'new scene', true) }, 'New'),
       ),
       errs,
     );
+    const list = h('div', { class: 'lib-list' });
+    const show = (): void => {
+      const searching = this.sceneFilter.trim().length > 0;
+      const sections = SCENE_SECTIONS
+        .filter((s) => this.sceneCategory === 'all' || s.id === this.sceneCategory)
+        .map((s) => ({ s, shown: s.scenes.filter((ex) => matchesFilter(this.sceneFilter, ex.label, ex.request)) }))
+        .filter(({ shown }) => shown.length > 0)
+        .map(({ s, shown }) => librarySection(this.sceneSections, s.title, h('div', { class: 'scene-list' }, ...shown.map((ex) => h('button', {
+          class: 'scene-item',
+          title: ex.request,
+          onclick: () => this.runExampleScene(ex),
+        },
+        h('span', { class: 'scene-item-name' }, ex.label),
+        h('span', { class: 'scene-item-desc' }, ex.request)))), { count: shown.length, forceOpen: searching }));
+      list.replaceChildren(...(sections.length > 0 ? sections : [libraryEmpty(this.sceneFilter)]));
+    };
+    show();
+    const library = h('div', { class: 'scene-library', 'data-scroll-key': 'scene-library' },
+      h('h3', {}, 'Scene library'),
+      h('p', { class: 'muted' }, 'Click a scene to build it (a refinement adds to the current scene).'),
+      librarySearch(this.sceneFilter, 'Search by name or description', 'Search scenes', (v) => {
+        this.sceneFilter = v;
+        show();
+      }),
+      libraryTabs<'all' | SceneCategory>([
+        { id: 'all', label: 'All' },
+        { id: 'examples', label: 'Examples' },
+        { id: 'tests', label: 'Test scenes' },
+      ], this.sceneCategory, (id) => {
+        this.sceneCategory = id;
+        this.renderWindow('scene', true);
+      }),
+      list,
+      libraryIO('scenes', 'Scene files (.scene.txt) hold the whole scene as its script, as shown on the left. Importing one replaces the current scene, as an undoable step.', [
+        h('button', { class: 'small', onclick: () => this.importScene() }, 'Import a scene file'),
+        h('button', { class: 'small', onclick: () => this.downloadText(serializeScene(this.doc), `${slug(this.doc.title)}.scene.txt`) }, 'Export this scene'),
+      ]),
+    );
+    p.append(h('div', { class: 'scenewin' }, editor, library));
   }
 
   /** The selected figure's editing controls, under the figure window's preview. */
@@ -1005,7 +1091,13 @@ export class App implements HudHost {
     }
   }
 
-  private renderCameraPanel(p: HTMLElement): void {
+  private renderCameraPanel(win: HTMLElement): void {
+    // the camera rig (the same widget as the floating panel, docked here
+    // while the window is open) | the camera, light and look controls
+    const rigCol = h('div', { class: 'camwin-rig' });
+    const p = h('div', { class: 'camwin-controls', 'data-scroll-key': 'camera-controls' });
+    win.append(h('div', { class: 'camwin' }, rigCol, p));
+    this.hud.dockRig(rigCol);
     const c = this.doc.camera;
     const cam = (delta: string, key: string | null, desc: string): void => {
       const errs = this.commit(delta, 'ui', desc, { coalesceKey: key ?? undefined, skip: ['camera'] });
@@ -1068,6 +1160,37 @@ export class App implements HudHost {
   }
 
   private renderSettingsPanel(p: HTMLElement): void {
+    // one group of settings at a time, under tabs
+    p.append(h('div', { class: 'settings-tabs' }, libraryTabs<SettingsTab>([
+      { id: 'general', label: 'General' },
+      { id: 'keys', label: 'Quick keys' },
+      { id: 'panels', label: 'Panels' },
+      { id: 'model', label: 'Language model' },
+      { id: 'credits', label: 'Models' },
+    ], this.settingsTab, (id) => {
+      this.settingsTab = id;
+      this.renderWindow('settings', true);
+    })));
+    switch (this.settingsTab) {
+      case 'general':
+        this.renderSettingsGeneral(p);
+        break;
+      case 'keys':
+        this.renderSettingsKeys(p);
+        break;
+      case 'panels':
+        p.append(h('h3', {}, 'Panels'), this.hud.panels.menu());
+        break;
+      case 'model':
+        this.renderSettingsModel(p);
+        break;
+      case 'credits':
+        this.renderSettingsCredits(p);
+        break;
+    }
+  }
+
+  private renderSettingsModel(p: HTMLElement): void {
     const s = this.settings.provider;
     p.append(h('h3', {}, 'Language model'));
     p.append(h('p', { class: 'muted' }, 'Plain-language requests are translated into scene commands by a language model. Typed commands never need one.'));
@@ -1103,8 +1226,16 @@ export class App implements HudHost {
         p.append(h('p', { class: 'muted' }, 'Local servers must allow this page\'s origin (LM Studio: enable CORS; Ollama: OLLAMA_ORIGINS).'));
       }
     }
+  }
 
-    p.append(h('h3', {}, 'Panels'), this.hud.panels.menu());
+  private renderSettingsKeys(p: HTMLElement): void {
+    p.append(h('h3', {}, 'Quick keys'));
+    p.append(h('p', { class: 'muted' },
+      'Keys 1 to 9 (also on the Actions panel) pose the selected figure. Each holds a label and a pose, which may be a remix built in the Poses window. Click a key to edit it, or drop a pose on it from the Poses window or another key. Kept in this browser, for every scene.'));
+    p.append(this.quickKeyEditor.render());
+  }
+
+  private renderSettingsGeneral(p: HTMLElement): void {
     p.append(h('h3', {}, 'Display'));
     p.append(checkbox('Figure name tags', this.settings.showNames, (v) => {
       this.settings.showNames = v;
@@ -1122,7 +1253,9 @@ export class App implements HudHost {
         this.viewport.controller.sensitivity = v;
       },
     }));
+  }
 
+  private renderSettingsCredits(p: HTMLElement): void {
     p.append(h('h3', {}, 'Models'));
     p.append(h('p', { class: 'muted' }, 'Models and custom figures (.glb, .vrm, .fbx) are in the figure library of the Figure window ',
       h('button', { class: 'small', onclick: () => this.hud.openWindow('figure') }, 'Figure ', h('kbd', {}, 'C')), '.'));

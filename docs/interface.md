@@ -35,12 +35,15 @@ the edges, so nothing covers the middle of the picture:
 - the camera rig diagram, top right;
 - the chat, bottom left, showing the last two exchanges, with Undo, Redo and
   History buttons (History shows every exchange);
-- the action bar at the bottom: the quick pose keys `1` to `9` pose the
-  selected figure (Stand, Walk, Run, Sit, Crouch, Kneel, Point, Wave and Arms
-  crossed until changed; see [Quick pose keys](#quick-pose-keys)), `L` opens
-  the pose builder, `N` adds a figure, `G` moves it, `F` frames it and `Del`
-  removes it. While moving, the figure follows the aim, the wheel turns it, a
-  click or `G` drops it and `Esc` cancels.
+- the shortcut bar, bottom centre: `L` opens the pose builder, `N` adds a
+  figure, `G` moves it, `F` frames it and `Del` removes it. While moving,
+  the figure follows the aim, the wheel turns it, a click or `G` drops it
+  and `Esc` cancels;
+- the Actions panel, bottom right: the quick pose keys `1` to `9`, three to
+  a row, pose the selected figure (Stand, Walk, Run, Sit, Crouch, Kneel,
+  Point, Wave and Arms crossed until changed; see
+  [Quick pose keys](#quick-pose-keys)). The key of the selected figure's
+  pose is lit, and "edit" opens the keys in the Settings window.
 
 A click on a figure selects it, and `Tab` / `Shift+Tab` select the next or
 previous figure; `Del` or `Backspace` removes the selected one. Dragging with
@@ -53,17 +56,37 @@ as a right-click.
 
 Five windows open with keys, each on its own: the Figure window (`C`), the
 Poses window (`L`, the pose builder), the Camera window (`V`), the Scene
-window (`J`), which holds the scene as text, and the Settings window (`O`).
-Any number can be open at once; the key, the toolbar button or the window's
+window (`J`), which holds the scene as text, and the Settings window (`O`),
+in tabs: General (display and mouse), Quick keys, Panels, Language model
+and Models (model credits). Any number can be open at once; the key, the toolbar button or the window's
 Close button shows or hides each, and `Esc` closes the frontmost. `H` shows
 the controls, and `Ctrl+Z` and `Ctrl+Shift+Z` undo and redo. On touch
 devices, which have no pointer lock, dragging looks around and a tap selects.
 
 The Figure window is described in [Figure window](#figure-window). The
-Scene window shows the whole scene as editable text (see
-[architecture.md](architecture.md)) and holds the example scenes. An example
-that refines another one ("Refine: hand covers face") builds that scene first
-when the current scene lacks the figure it refines, as a separate undo step.
+Scene window has two columns: the whole scene as editable text (see
+[architecture.md](architecture.md)), and the scene library, with the
+example scenes and the test scenes in two sections
+(`src/app/sceneLibrary.ts`; the test scenes are described in
+[test-scenes.md](test-scenes.md)). Clicking a scene builds it. An example
+that refines another one ("Refine: hand covers face") builds that scene
+first when the current scene lacks the figure it refines, as a separate
+undo step. In a narrow window the columns stack.
+
+## Libraries
+
+The Figure, Poses and Scene windows each have a library on the right, and
+the three work alike (`src/ui/library.ts`): a search box that matches names
+and descriptions, tabs that pick a category (All and its groups), sections
+whose headings collapse and expand them (remembered in the browser; a
+search opens every section with a match) and show how many entries they
+hold, and an "Import and export" block at the bottom:
+
+| Library | Tabs | Import and export |
+| --- | --- | --- |
+| Figures | All, Scene, Human, Models, Mine | import a rigged model (.glb, .vrm, .fbx), by file or by dropping it |
+| Poses | All, Whole, Parts, Mine, Scene | import a pose file into my poses; export my poses, the scene's poses or every recipe |
+| Scenes | All, Examples, Test scenes | import a scene file (replacing the scene, undoably); export this scene |
 
 ## Arranging panels
 
@@ -110,9 +133,10 @@ The library shows, each with a rendered preview:
 - the figures of the scene, in their current poses;
 - every body type of the human figure (adult, teen, child, athletic, heavy,
   elderly, anime, chibi);
-- the rigged models, including imported ones, which can be removed;
-- an area to import a custom figure: a rigged humanoid `.glb`, `.vrm` or `.fbx` (dropped there
-  or anywhere on the page, or chosen from a file), kept in the browser.
+- the bundled rigged models, under their groups;
+- custom figures: rigged humanoid `.glb`, `.vrm` or `.fbx` models imported
+  from the library's "Import and export figures" block (by file, or dropped
+  there or anywhere on the page), kept in the browser and removable.
 
 Clicking an entry chooses it and shows it in the preview: a body type or
 model is shown in the selected figure's pose, as it would look after
@@ -136,15 +160,17 @@ figures built at once.
 ## Pose builder
 
 The Poses window (`L`, `src/ui/poseGallery.ts`) is a large window in three
-columns.
+columns: the inspector, the stage and the library, with the library on the
+right as in the other windows. (In a narrow window the stage and library
+share the top and the inspector runs across the bottom.)
 
-**Library**, on the left: every pose recipe as a card with a rendered
+**Library**, on the right: every pose recipe as a card with a rendered
 preview. My poses come first, then the scene's own poses, then the whole
 poses grouped as in the default library (standing, moving, low, sitting and
 lying, built from other poses), then the building blocks grouped by the body
-region they set (feet, legs, arms, ...). Tabs show all, whole poses, parts,
-mine or the scene's, and a filter narrows by name or description. The quick
-keys sit above the library, and the import and export buttons below it.
+region they set (feet, legs, arms, ...). It has the search, tabs,
+collapsible sections and import and export block of every library (see
+[Libraries](#libraries)).
 
 **Stage**, in the middle: a preview of the pose being built, which turns when
 dragged and zooms with the wheel (double-click resets the view). Below it are
@@ -172,7 +198,7 @@ which case they become `define pose` lines of the scene. A pose saved from a
 base with a phase keeps a `phase` parameter, so its stride slider still
 works.
 
-**Inspector**, on the right: how the selected card's pose is built. Each line
+**Inspector**, on the left: how the selected card's pose is built. Each line
 of its recipe is shown with the parameters filled in and tagged with the parts
 of the body it sets (`left leg`, `arms`, `feet`); slot lines show the pose
 that fills the slot. Every pose name links to its own recipe, with a path at
@@ -207,13 +233,15 @@ scene.
 
 ## Quick pose keys
 
-Each of the keys `1` to `9` holds a label and a pose expression. They are set
-above the pose builder's library: drag a card onto a key (there or on the
-action bar; keys can also be dragged onto each other), put the stage's pose
-on a key, or click a key and type a label and expression ("Use the stage
-pose" copies the pose being built). An empty key shows `+`; pressing or
-clicking it opens the key editor. "Reset all keys to defaults" brings back
-the original nine.
+Each of the keys `1` to `9` holds a label and a pose expression. They are a
+setting, on the Quick keys tab of the Settings window (`src/ui/quickKeys.ts`):
+click a key there and type a label and expression, or drop a pose on it.
+"Open in Poses" puts a key's pose on the pose builder's stage to build on
+it, and "Reset all keys to defaults" brings back the original nine. A pose
+can also go onto a key from the pose builder: drag a card or the "drag to a
+key" chip onto a key on the Actions panel or in Settings (keys can be
+dragged onto each other too), or choose a key under "Put on key...". An
+empty key shows `+`; pressing or clicking it opens its editor in Settings.
 
 The keys are kept in the browser (`localStorage`), not in the scene, so they
 follow the user from scene to scene. A remix is stored as its expression and
@@ -241,6 +269,13 @@ The diagram is also a control. Dragging the camera in the top view moves it,
 and dragging anywhere else there aims it. Dragging the camera in the side view
 changes its height, and dragging elsewhere tilts it. The wheel changes the
 lens.
+
+The Camera window (`V`) shows the same diagram in its first column, beside
+its controls. It is one widget, not a copy: while the window is open the
+diagram moves into it and the floating panel steps aside, and when the
+window closes the panel comes back (`dockRig` in `src/ui/hud.ts`). The
+window opens where the panel sits, at the top right. The panel's own
+shown or hidden setting (Panels menu) is left as it is.
 
 An optional horizon line on the picture marks the camera's eye level. It shows
 while panels are visible, always, or never, as set in the Camera window. The

@@ -34,6 +34,20 @@ function headPoint(x: number, y: number, z: number) {
   return (rig: RigData): Vector3 => v(x * h(rig), y * h(rig), z * h(rig));
 }
 
+/**
+ * Middle of a foot's sole in the foot bone's zero frame: halfway from the
+ * ankle to the ball along the foot, at the sole's height.
+ */
+function soleMid(rig: RigData, k: 'l' | 'r'): Vector3 {
+  const sole = rig.soles.get(k);
+  if (sole !== undefined) {
+    return sole.heel.clone().lerp(sole.ball, 0.5);
+  }
+  const toes = rig.bones.get(`${k}_toes`);
+  const ballZ = toes === undefined ? 0.08 * s(rig) : toes.zeroOffset.z;
+  return v(0, -rig.ankleHeight[k], ballZ * 0.5);
+}
+
 const FWD = v(0, 0, 1);
 const BACK = v(0, 0, -1);
 
@@ -75,6 +89,23 @@ function sidedDefs(side: 'left' | 'right'): LandmarkDef[] {
         return v(0, 0, 0.06 * s(r));
       },
       normal: FWD,
+    },
+    // hidden points a resting foot can lie on besides its sole: the top of
+    // the instep (kneeling with the foot behind), and the outer and inner
+    // edges (sitting cross-legged). Placed from the middle of the sole: the
+    // instep is about three quarters of the ankle height above it, the edges
+    // about a third, 4 cm to either side
+    {
+      name: `${side}_instep`, bones: [`${k}_foot`], hidden: true, normal: v(0, 1, 0),
+      offset: (r) => soleMid(r, k).add(v(0, 0.75 * r.ankleHeight[k], 0)),
+    },
+    {
+      name: `${side}_foot_outer`, bones: [`${k}_foot`], hidden: true, normal: out,
+      offset: (r) => soleMid(r, k).add(v(sg * 0.04 * s(r), 0.35 * r.ankleHeight[k], 0)),
+    },
+    {
+      name: `${side}_foot_inner`, bones: [`${k}_foot`], hidden: true, normal: v(-sg, 0, 0),
+      offset: (r) => soleMid(r, k).add(v(-sg * 0.035 * s(r), 0.35 * r.ankleHeight[k], 0)),
     },
     // hidden sole points for grounding: the ball of the foot, under the toe
     // joint, or for a foot without toes, measured on the sole (RigData.soles)

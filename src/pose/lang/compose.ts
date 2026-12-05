@@ -65,3 +65,22 @@ export function composeValue(v: PoseValue): ComposedPose {
 export function composePose(lib: PoseLibrary, e: PoseExpr): ComposedPose {
   return composeValue(evaluatePose(lib, e));
 }
+
+/**
+ * Whether a pose is an instant of a gait (a pose with a `phase` parameter,
+ * such as walk or run): its body is moving, not balanced where it stands.
+ */
+export function isGaitPose(lib: PoseLibrary, e: PoseExpr): boolean {
+  switch (e.k) {
+    case 'word':
+      return lib.get(e.w)?.params.some((p) => p.name === 'phase') ?? false;
+    case 'call':
+      return lib.get(e.name)?.params.some((p) => p.name === 'phase') ?? false;
+    case 'bin':
+      return isGaitPose(lib, e.a) || isGaitPose(lib, e.b);
+    case 'neg':
+      return isGaitPose(lib, e.a);
+    default:
+      return false;
+  }
+}

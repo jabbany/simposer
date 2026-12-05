@@ -5,7 +5,8 @@
 //     while the mouse moves. WASD walks, click selects, P takes a snapshot.
 //   Interact mode (mouse free; Esc, holding Ctrl, opening a window or the
 //     chat): panels appear around the edges without covering the picture:
-//     selected figure, camera rig diagram, chat, pose action bar, snapshot.
+//     selected figure, camera rig diagram, chat, the shortcut bar, the
+//     Actions panel with the quick pose keys 1 to 9.
 //     Click empty scene (or "Look") to go back to look mode.
 //
 // Releasing Ctrl while the cursor is over a panel keeps interact mode, so
@@ -34,8 +35,9 @@ export const WINDOW_IDS: WindowId[] = ['figure', 'poses', 'camera', 'scene', 'se
 const WINDOW_SPECS: PanelSpec[] = [
   { id: 'figure', title: 'Figure', key: 'C', kind: 'window', place: { h: 'right', v: 'top', x: 330, y: 14 }, size: { w: 860, h: (vh) => vh - 130 }, shown: false },
   { id: 'poses', title: 'Poses', key: 'L', kind: 'window', place: { h: 'center', v: 'top', x: 0, y: 56 }, size: { w: 1180, h: (vh) => Math.min(860, vh - 160) }, shown: false },
-  { id: 'camera', title: 'Camera', key: 'V', kind: 'window', place: { h: 'right', v: 'top', x: 350, y: 34 }, size: { w: 400, h: (vh) => vh - 150 }, shown: false },
-  { id: 'scene', title: 'Scene', key: 'J', kind: 'window', place: { h: 'right', v: 'top', x: 370, y: 54 }, size: { w: 520, h: (vh) => vh - 170 }, shown: false },
+  // opens where the camera rig panel sits, which it takes into its first column
+  { id: 'camera', title: 'Camera', key: 'V', kind: 'window', place: { h: 'right', v: 'top', x: 14, y: 14 }, size: { w: 760, h: (vh) => vh - 150 }, shown: false },
+  { id: 'scene', title: 'Scene', key: 'J', kind: 'window', place: { h: 'right', v: 'top', x: 370, y: 54 }, size: { w: 900, h: (vh) => vh - 170 }, shown: false },
   { id: 'settings', title: 'Settings', key: 'O', kind: 'window', place: { h: 'right', v: 'top', x: 390, y: 74 }, size: { w: 420, h: (vh) => vh - 190 }, shown: false },
 ];
 
@@ -44,7 +46,8 @@ const BOX_SPECS: [string, PanelSpec][] = [
   ['target-frame', { id: 'target', title: 'Selected figure', kind: 'box', place: { h: 'left', v: 'top', x: 14, y: 14 }, shown: true }],
   ['rig', { id: 'rig', title: 'Camera rig', kind: 'box', place: { h: 'right', v: 'top', x: 14, y: 14 }, shown: true }],
   ['chat', { id: 'chat', title: 'Chat', kind: 'box', place: { h: 'left', v: 'bottom', x: 14, y: 104 }, shown: true }],
-  ['bottom-center', { id: 'actionbar', title: 'Action bar', kind: 'box', place: { h: 'center', v: 'bottom', x: 0, y: 14 }, shown: true }],
+  ['bottom-center', { id: 'shortcuts', title: 'Shortcut bar', kind: 'box', place: { h: 'center', v: 'bottom', x: 0, y: 14 }, shown: true }],
+  ['actions', { id: 'actions', title: 'Actions (quick keys)', kind: 'box', place: { h: 'right', v: 'bottom', x: 14, y: 14 }, shown: true }],
   ['toolbar', { id: 'tools', title: 'Toolbar', kind: 'box', place: { h: 'center', v: 'top', x: 0, y: 14 }, shown: true }],
   ['help', { id: 'help', title: 'Help', key: 'H', kind: 'box', place: { h: 'center', v: 'top', x: 0, y: 60 }, shown: false }],
   ['panels-menu', { id: 'panels', title: 'Panels menu', key: 'M', kind: 'box', place: { h: 'center', v: 'top', x: 0, y: 60 }, shown: false }],
@@ -59,8 +62,8 @@ export interface HudHost {
   applyPose(pose: string): void;
   getQuickPoses(): QuickPoses;
   setQuickPose(index: number, qp: QuickPose | null): void;
-  /** open the Poses window on the list, optionally editing one quick key */
-  openPoseGallery(editKey: number | null): void;
+  /** open the quick keys in the Settings window, optionally editing one */
+  openQuickKeys(editKey: number | null): void;
   addFigureAt(x: number, z: number): void;
   grabMove(x: number, z: number): void;
   grabRotate(deg: number): void;
@@ -78,7 +81,7 @@ export interface HudHost {
   status(message: string, isError: boolean): void;
 }
 
-/** A fixed action of the action bar, after the quick pose keys. */
+/** A fixed action of the shortcut bar. */
 interface UtilitySlot {
   key: string;
   code: string;
@@ -139,7 +142,7 @@ export class Hud {
   private rigTimer = 0;
   private lastLookMove = 0;
   private readonly utilities: UtilitySlot[];
-  /** what the action bar was last drawn from, to redraw it only when that changes */
+  /** what the Actions panel was last drawn from, to redraw it only when that changes */
   private barKey = '';
 
   private readonly prompt = $('prompt') as HTMLTextAreaElement;
@@ -147,7 +150,10 @@ export class Hud {
   private readonly aimLabel = $('aim-label');
   private readonly crosshair = $('crosshair');
   private readonly hints = $('hints');
-  private readonly actionbar = $('actionbar');
+  private readonly rigBox = $('rig');
+  private readonly rigBody = $('rig-body');
+  private readonly shortcutbar = $('shortcutbar');
+  private readonly actions = $('actions');
   private readonly help = $('help');
   private readonly flash = $('flash');
 
@@ -157,7 +163,7 @@ export class Hud {
     this.lockSupported = 'requestPointerLock' in HTMLElement.prototype && window.matchMedia('(pointer: fine)').matches;
     this.rig = new CameraRig(host);
     this.utilities = [
-      { key: 'L', code: 'KeyL', label: 'Poses', title: 'Pose builder and library: every pose recipe, building and saving poses, and the poses on keys 1-9 (L)', action: () => this.toggleWindow('poses'), needsTarget: false },
+      { key: 'L', code: 'KeyL', label: 'Poses', title: 'Pose builder and library: every pose recipe, building and saving poses (L)', action: () => this.toggleWindow('poses'), needsTarget: false },
       { key: 'N', code: 'KeyN', label: 'Add figure', title: 'Add a figure where you aim (N)', action: () => this.addFigure(), needsTarget: false },
       { key: 'G', code: 'KeyG', label: 'Move', title: 'Move the selected figure (G)', action: () => this.toggleGrab(), needsTarget: true },
       { key: 'F', code: 'KeyF', label: 'Frame', title: 'Frame the selected figure (F)', action: () => this.host.frameSelected(), needsTarget: true },
@@ -179,6 +185,9 @@ export class Hud {
       if (id !== 'settings') {
         this.host.renderWindow('settings', false);
       }
+      if (id === 'camera' && !shown) {
+        this.undockRig();
+      }
       if (shown) {
         this.release();
         if ((WINDOW_IDS as string[]).includes(id)) {
@@ -189,7 +198,8 @@ export class Hud {
     };
     this.renderPanelsMenu();
     this.bind();
-    this.renderActionBar();
+    this.renderShortcuts();
+    this.renderActions();
     this.updateMode();
   }
 
@@ -252,7 +262,7 @@ export class Hud {
       }
     }
     this.hints.innerHTML = text;
-    for (const el of this.actionbar.querySelectorAll<HTMLElement>('.slot')) {
+    for (const el of [...this.shortcutbar.querySelectorAll<HTMLElement>('.slot'), ...this.actions.querySelectorAll<HTMLElement>('.slot')]) {
       el.classList.toggle('disabled', el.dataset['needsTarget'] === '1' && sel === null);
     }
   }
@@ -275,6 +285,22 @@ export class Hud {
 
   windowBody(id: WindowId): HTMLElement | undefined {
     return this.panels.body(id);
+  }
+
+  /**
+   * Show the camera rig in a column of the Camera window: its body (the
+   * same widget, so the two never differ) moves there, and the floating rig
+   * panel steps aside until the window closes. The panel's shown or hidden
+   * setting is left as it is.
+   */
+  dockRig(column: HTMLElement): void {
+    column.append(this.rigBody);
+    this.rigBox.classList.add('docked');
+  }
+
+  private undockRig(): void {
+    this.rigBox.append(this.rigBody);
+    this.rigBox.classList.remove('docked');
   }
 
   private toggleWindow(id: WindowId): void {
@@ -326,7 +352,7 @@ export class Hud {
   private runQuickPose(index: number): void {
     const qp = this.host.getQuickPoses()[index] ?? null;
     if (qp === null) {
-      this.host.openPoseGallery(index);
+      this.host.openQuickKeys(index);
       return;
     }
     const problem = this.quickPoseProblem(qp);
@@ -670,11 +696,23 @@ export class Hud {
 
   // ------------------------------------------------------------ rendering
 
+  /** The shortcut bar: the utilities, which do not change. */
+  private renderShortcuts(): void {
+    this.shortcutbar.replaceChildren(...this.utilities.map((s) => h('button', {
+      class: 'slot utility',
+      title: s.title,
+      'data-pose': '',
+      'data-needs-target': s.needsTarget ? '1' : '0',
+      onclick: () => this.runUtility(s),
+    }, h('span', { class: 'k' }, s.key), s.label)));
+  }
+
   /**
-   * The quick pose keys, from the host's configuration, then the utilities.
-   * A key accepts a pose dropped on it from the pose builder or another key.
+   * The Actions panel: the quick pose keys, from the host's configuration,
+   * in a 3 by 3 grid. A key accepts a pose dropped on it from the pose
+   * builder or another key; "edit" opens them in the Settings window.
    */
-  private renderActionBar(): void {
+  private renderActions(): void {
     const els: HTMLElement[] = [];
     const lib = libraryFor(this.host.getDoc().poses);
     const qps = this.host.getQuickPoses();
@@ -694,7 +732,7 @@ export class Hud {
       }
       let title: string;
       if (qp === null) {
-        title = `Key ${key} is empty: click to choose a pose, or drag one here from the Poses window (L)`;
+        title = `Key ${key} is empty: click to give it a pose (Settings), or drag one here from the Poses window (L)`;
       } else if (problem !== null) {
         title = `${qp.label}: ${qp.pose} (${key}) cannot be used in this scene: ${problem}`;
       } else {
@@ -714,17 +752,11 @@ export class Hud {
       bindPoseDrop(btn, (dropped) => this.host.setQuickPose(i, dropped));
       els.push(btn);
     }
-    els.push(h('div', { class: 'slot-sep' }));
-    for (const s of this.utilities) {
-      els.push(h('button', {
-        class: 'slot utility',
-        title: s.title,
-        'data-pose': '',
-        'data-needs-target': s.needsTarget ? '1' : '0',
-        onclick: () => this.runUtility(s),
-      }, h('span', { class: 'k' }, s.key), s.label));
-    }
-    this.actionbar.replaceChildren(...els);
+    this.actions.replaceChildren(
+      h('div', { class: 'actions-head' },
+        h('span', {}, 'Actions'),
+        h('button', { class: 'small', title: 'Edit the quick keys in the Settings window (O)', onclick: () => this.host.openQuickKeys(null) }, 'edit')),
+      h('div', { class: 'actions-grid' }, ...els));
   }
 
   /** Called by the app whenever the document, selection or quick keys change. */
@@ -733,13 +765,13 @@ export class Hud {
     const key = `${JSON.stringify(this.host.getQuickPoses())}\n${doc.poses.map((d) => formatDefinition(d).join('\n')).join('\n')}`;
     if (key !== this.barKey) {
       this.barKey = key;
-      this.renderActionBar();
+      this.renderActions();
     }
     const sel = this.host.getSelection().figure;
     const fig = doc.figures.find((f) => f.id === sel);
     const current = fig === undefined ? '' : formatPoseExpr(fig.pose);
     const name = fig === undefined ? '' : poseName(fig.pose);
-    for (const el of this.actionbar.querySelectorAll<HTMLElement>('.slot')) {
+    for (const el of this.actions.querySelectorAll<HTMLElement>('.slot')) {
       const pose = el.dataset['pose'] ?? '';
       // a key with a bare pose name also lights up at another phase of that pose
       el.classList.toggle('active', pose.length > 0 && (pose === current || (/^[a-z_][a-z0-9_]*$/.test(pose) && pose === name)));

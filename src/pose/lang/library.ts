@@ -439,8 +439,11 @@ define pose sit_hug_knees "sitting on the ground hugging knees"
   ankle(both, point = 10)
   torso(bend_forward = 35)
   head(nod_down = 10)
-  reach(left_hand, right_shin)
-  reach(right_hand, left_shin)
+  # each arm wraps the outside of its own knee, the hand holding the front
+  # of the shin, so the knees sit inside the arms
+  reach(left_hand, left_shin)
+  reach(right_hand, right_shin)
+  hand(both, grip)
   support(seat)
 end
 

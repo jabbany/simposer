@@ -14,7 +14,8 @@
 //    shin > foot > toes, upper arm > forearm > hand). Some rigs differ: 3ds
 //    Max Biped skeletons (Rocketbox) hang the thighs from the first spine
 //    bone unless "Triangle Pelvis" was on, so turning the chest swings the
-//    legs; IK-style game rigs (Quaternius) hang the feet from the root, so
+//    legs, and the collarbones from the neck, so turning the head swings
+//    the shoulders; IK-style game rigs (Quaternius) hang the feet from the root, so
 //    they stay put while the legs bend. Such bones are re-parented under the
 //    bone the solver expects, keeping their world transform, as exporters do
 //    for game engines. Skinning is unaffected: bind matrices are world-space.
@@ -39,6 +40,9 @@ import type { BoneMap } from './boneMap.ts';
 
 /** The parent each limb bone must have for the solver. */
 const EXPECTED_PARENT: [string, string][] = (['l', 'r'] as const).flatMap((s): [string, string][] => [
+  // Biped hangs the collarbones from the neck: turning or nodding the head
+  // then swung the shoulders with it. A collarbone joins the chest
+  [`${s}_clavicle`, 'chest'],
   [`${s}_thigh`, 'hips'],
   [`${s}_shin`, `${s}_thigh`],
   [`${s}_foot`, `${s}_shin`],

@@ -187,7 +187,7 @@ body.captured #crosshair.show {
   /* centred boxes would otherwise shrink to the half of the view right of their left edge */
   width: max-content;
   max-width: calc(100vw - 28px);
-  /* a panel area like the action bar's, with room at the left for the move grip */
+  /* a panel area like the shortcut bar's, with room at the left for the move grip */
   padding: 5px 6px;
   background: var(--glass);
   border: 1px solid var(--line);
@@ -274,12 +274,12 @@ body.layout-mode .panel-grip {
   display: block;
 }
 
-/* join the gutter to its box without a seam (the toolbar and action bar set
-   their corners by id, so they are named here to win over those rules) */
+/* join the gutter to its box without a seam (the toolbar and shortcut bar
+   set their corners by id, so they are named here to win over those rules) */
 body.layout-mode .panel:not(.hud-window):not(:has(> [data-grip-host])),
 body.layout-mode [data-grip-host],
 body.layout-mode #toolbar,
-body.layout-mode #actionbar {
+body.layout-mode #shortcutbar {
   border-top-left-radius: 0;
   border-bottom-left-radius: 0;
   border-left-color: transparent;
@@ -291,7 +291,7 @@ body.layout-mode .panel * {
 }
 
 /* A lifted panel casts a shadow. A box casts it from one shape covering its
-   visible frame (for the action bar, the bar and not the hints below it) and
+   visible frame (for the shortcut bar, the bar and not the hints below it) and
    its grip gutter together, so there is no seam where the two meet; a box
    shadow is drawn only outside its shape, so it never darkens the panel.
    Box shadows, not opacity or a drop-shadow filter: those would turn off the
@@ -369,7 +369,13 @@ body.layout-mode .panel.dragging > [data-grip-host]::after {
   text-align: right;
 }
 
-#rig canvas {
+/* the rig's body is shown in the Camera window while it is open, and the
+   floating panel steps aside */
+#rig.docked {
+  display: none !important;
+}
+
+#rig-body canvas {
   display: block;
   width: 100%;
   border-radius: 6px;
@@ -516,7 +522,7 @@ pre.code {
   margin-top: 5px;
 }
 
-/* ------------------------------------------------------------ action bar */
+/* --------------------------------------- shortcut bar and Actions panel */
 
 #bottom-center {
   position: absolute;
@@ -531,7 +537,7 @@ pre.code {
   max-width: calc(100vw - 16px);
 }
 
-#actionbar {
+#shortcutbar {
   position: relative;
   display: flex;
   gap: 5px;
@@ -541,6 +547,36 @@ pre.code {
   border-radius: 10px;
   backdrop-filter: blur(6px);
   -webkit-backdrop-filter: blur(6px);
+}
+
+/* the quick pose keys 1 to 9, three to a row, at the lower right */
+#actions {
+  padding: 5px 6px 6px;
+}
+
+.actions-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 1px 5px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.actions-head button.small {
+  text-transform: none;
+  letter-spacing: 0;
+  font-weight: 400;
+}
+
+.actions-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 60px);
+  gap: 5px;
 }
 
 .slot {
@@ -598,11 +634,6 @@ pre.code {
   box-shadow: 0 0 0 2px var(--accent-2) inset;
 }
 
-.slot-sep {
-  width: 1px;
-  background: var(--line);
-  margin: 4px 3px;
-}
 
 #hints {
   font-size: 12px;
@@ -700,7 +731,9 @@ pre.code {
 }
 
 .window-body:has(> .builder),
-.window-body:has(> .figwin) {
+.window-body:has(> .figwin),
+.window-body:has(> .scenewin),
+.window-body:has(> .camwin) {
   overflow: hidden;
   padding: 8px;
   container-type: inline-size;
@@ -1010,6 +1043,139 @@ button.small {
   flex-wrap: wrap;
 }
 
+/* the settings window's tabs, above one group of settings */
+.settings-tabs {
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 10px;
+  padding-bottom: 2px;
+}
+
+.settings-tabs + h3 {
+  margin-top: 0;
+}
+
+/* the camera window: the camera rig (docked from its panel) | controls */
+.camwin {
+  display: grid;
+  grid-template-columns: minmax(260px, 320px) minmax(280px, 1fr);
+  gap: 10px 14px;
+  height: 100%;
+  min-height: 0;
+}
+
+.camwin-rig,
+.camwin-controls {
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 4px;
+  scrollbar-width: thin;
+}
+
+.camwin-controls > h3:first-child {
+  margin-top: 0;
+}
+
+@container (max-width: 600px) {
+  .camwin {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto auto;
+    overflow-y: auto;
+  }
+
+  .camwin-rig,
+  .camwin-controls {
+    overflow-y: visible;
+  }
+}
+
+/* the scene window: script editor | scene library */
+.scenewin {
+  display: grid;
+  grid-template-columns: minmax(320px, 1fr) minmax(240px, 340px);
+  gap: 10px 14px;
+  height: 100%;
+  min-height: 0;
+}
+
+.scene-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+}
+
+.scene-editor h3,
+.scene-library h3 {
+  margin: 0;
+}
+
+.scene-editor p,
+.scene-library p {
+  margin: 0;
+}
+
+.scene-editor textarea.scene-text {
+  flex: 1 1 auto;
+  min-height: 200px;
+}
+
+/* the library column scrolls as a whole, as the figure and pose libraries do */
+.scene-library {
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 4px;
+  scrollbar-width: thin;
+}
+
+.scene-library > p {
+  margin: 0 0 6px;
+}
+
+.scene-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+button.scene-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  text-align: left;
+  padding: 6px 9px;
+}
+
+.scene-item-name {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.scene-item-desc {
+  font-size: 11px;
+  color: var(--muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+@container (max-width: 600px) {
+  .scenewin {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto auto;
+    overflow-y: auto;
+  }
+
+  .scene-library {
+    overflow-y: visible;
+  }
+
+  .scene-editor textarea.scene-text {
+    min-height: 260px;
+  }
+}
+
 textarea.scene-text {
   width: 100%;
   min-height: 320px;
@@ -1194,31 +1360,96 @@ ul.models {
   margin-bottom: 2px;
 }
 
-.cat-tabs {
+/* ------------------------------------------------------------ libraries
+   (src/ui/library.ts: the figure, pose and scene libraries alike) */
+
+.lib-search {
+  width: 100%;
+  margin: 2px 0 6px;
+}
+
+.lib-tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 3px;
   margin-bottom: 6px;
 }
 
-.cat-tabs button.active {
+.lib-tabs button.active {
   border-color: var(--accent);
   color: var(--accent);
+}
+
+.lib-section {
+  margin-top: 8px;
+}
+
+button.lib-section-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  margin: 0 0 4px;
+  padding: 2px 2px;
+  border: none;
+  background: none;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+  text-align: left;
+}
+
+button.lib-section-head:hover:not(:disabled) {
+  color: var(--accent);
+}
+
+.lib-chevron {
+  width: 0;
+  height: 0;
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
+  border-top: 5px solid currentColor;
+  transition: transform 0.12s;
+}
+
+.lib-section.collapsed .lib-chevron {
+  transform: rotate(-90deg);
+}
+
+.lib-section.collapsed .lib-section-body {
+  display: none;
+}
+
+.lib-count {
+  font-weight: 400;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.lib-io {
+  margin: 14px 0 6px;
+  font-size: 12.5px;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+
+.lib-io summary {
+  cursor: pointer;
+  color: var(--muted);
+}
+
+.lib-io .dropzone {
+  margin: 6px 0;
+}
+
+.lib-empty {
+  margin: 8px 2px;
 }
 
 .card-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
   gap: 5px;
-}
-
-.import-export {
-  margin: 12px 0 6px;
-  font-size: 12.5px;
-}
-
-.import-export summary {
-  cursor: pointer;
-  color: var(--muted);
 }
 
 .take-row {
@@ -1250,8 +1481,10 @@ ul.models {
     height: auto;
   }
 
+  /* stage | library on top, the inspector across the bottom */
   .b-insp {
     grid-column: 1 / -1;
+    order: 3;
   }
 }
 
@@ -1260,14 +1493,9 @@ input.mono {
   font-size: 12px;
 }
 
-.pose-filter,
 .remix-expr {
   width: 100%;
   margin: 2px 0 6px;
-}
-
-.pose-section h4 .muted {
-  font-weight: 400;
 }
 
 .pose-card {

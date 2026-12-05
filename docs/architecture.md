@@ -141,11 +141,17 @@ laid over the result.
 
 1. evaluates the pose and applies the figure's edits;
 2. works out what the figure stands or sits on (the floor, a box or step under
-   it, or a chair when the pose sits);
+   it, or a chair when the pose sits), and passes the solid parts of nearby
+   props, which the skin stays out of and single feet can step onto, and
+   the bodies (as capsules) of solved figures that this one reaches, whose
+   skin its reaching hand rests on;
 3. runs the solver (`src/pose/solve.ts`), which turns angles, reaches and
-   supports into bone rotations and a body position;
-4. applies the result to the rig, measures the deformed skin against the
-   ground and repeats a few times for exact contact (`src/rig/posing.ts`).
+   supports into bone rotations and a body position, finishing with the
+   full-body solve for contact and natural posture (`src/pose/fullBody.ts`,
+   with anatomical ranges in `src/pose/anatomy.ts`);
+4. applies the result to the rig (`src/rig/posing.ts`). Contacts are
+   already exact: the solver places them with samples of the rig's own
+   skin, which it skins itself.
 
 [posing-and-contact.md](posing-and-contact.md) describes steps 2 to 4.
 Rendering uses dual quaternion skinning, shadow maps, an optional depth of

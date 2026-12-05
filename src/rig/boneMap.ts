@@ -82,12 +82,19 @@ const FINGER_WORDS: Record<string, string> = {
 /** 3ds Max Biped fingers (Rocketbox): Finger0 is the thumb, Finger4 the little finger. */
 const BIPED_FINGERS = ['thumb', 'index', 'middle', 'ring', 'pinky'];
 
-function fingerMatch(norm: string): { finger: string; idx: number | 'end' } | null {
+interface FingerMatch {
+  finger: string;
+  idx: number | 'end';
+  /** the bone's own number when it is named by a plain number (Index1..Index4), else null */
+  num: number | null;
+}
+
+function fingerMatch(norm: string): FingerMatch | null {
   // Biped: "Finger2" (base), "Finger21", "Finger22", "Finger2Nub"
   const b = /^finger([0-4])([12])?(nub)?$/.exec(norm);
   if (b !== null && b[1] !== undefined) {
     const finger = BIPED_FINGERS[Number(b[1])] ?? 'index';
-    return { finger, idx: b[3] !== undefined ? 'end' : b[2] !== undefined ? Number(b[2]) + 1 : 1 };
+    return { finger, idx: b[3] !== undefined ? 'end' : b[2] !== undefined ? Number(b[2]) + 1 : 1, num: null };
   }
   const m = /^(?:hand_?)?(thumb|index|middle|ring|pinky|pinkie|little)(?:_?finger)?_?(0?[1-4]|proximal|intermediate|distal|metacarpal|end|tip|nub)?$/.exec(norm);
   if (!m || m[1] === undefined) {
@@ -101,10 +108,11 @@ function fingerMatch(norm: string): { finger: string; idx: number | 'end' } | nu
     // Mixamo thumbs are numbered 1-4 like other fingers; keep as is.
     idx = Number(seg.replace(/^0/, ''));
   }
+  const num = named[seg] === undefined ? Number(seg.replace(/^0/, '')) : null;
   if (idx === 4) {
     idx = 'end';
   }
-  return { finger, idx };
+  return { finger, idx, num };
 }
 
 /** Build the canonical mapping for a model hierarchy. */
@@ -145,6 +153,13 @@ export function autoMapBones(root: Object3D, overrides: BoneMap = {}): BoneMap {
       take(`${s}_${canon}`, shallowest(cands.filter((c) => c.side === null && c.norm.endsWith(s) && re.test(c.norm.slice(0, -1)) && isBoneLike(c))));
     }
   }
+  // Fingers numbered 1-4 usually run proximal, intermediate, distal, tip
+  // (Mixamo: the 4 is a leaf). Some rigs (Quaternius) start at the
+  // metacarpal instead, at the wrist, and the 4 is the distal phalanx with
+  // a tip child: there 1 is skipped and 2-4 are the three phalanges, or the
+  // fingers would curl from the wrist and the last joint never bend.
+  const fingerMatches: { c: Candidate; fm: FingerMatch }[] = [];
+  const fromMetacarpal = new Set<string>();
   for (const c of cands) {
     if (c.side === null) {
       continue;
@@ -152,6 +167,19 @@ export function autoMapBones(root: Object3D, overrides: BoneMap = {}): BoneMap {
     const fm = fingerMatch(c.norm);
     if (fm === null) {
       continue;
+    }
+    fingerMatches.push({ c, fm });
+    if (fm.finger !== 'thumb' && fm.num === 4 && c.obj.children.length > 0) {
+      fromMetacarpal.add(`${c.side}_${fm.finger}`);
+    }
+  }
+  for (const { c, fm: raw } of fingerMatches) {
+    let fm = raw;
+    if (raw.num !== null && fromMetacarpal.has(`${c.side}_${raw.finger}`)) {
+      if (raw.num <= 1) {
+        continue;
+      }
+      fm = { ...raw, idx: raw.num - 1 };
     }
     if (fm.idx === 'end') {
       take(`${c.side}_${fm.finger}_end`, c);

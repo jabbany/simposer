@@ -12,7 +12,7 @@
 
 import type { Figure, SceneDoc } from '../dsl/types.ts';
 import { HAND_SHAPES } from '../dsl/vocab.ts';
-import { formatDefinition, formatPoseExpr, parsePoseExpr, poseName, readDefineBlock } from '../pose/lang/ast.ts';
+import { formatDefinition, formatPoseExpr, parsePoseExpr, readDefineBlock } from '../pose/lang/ast.ts';
 import type { PoseDef, PoseExpr, PoseParam } from '../pose/lang/ast.ts';
 import { REGIONS, inRegion } from '../pose/lang/channels.ts';
 import { COMBINATORS, JOINT_ATOMS, OTHER_ATOMS, evaluatePose } from '../pose/lang/evaluate.ts';
@@ -25,9 +25,10 @@ import type { Remix } from '../pose/lang/remix.ts';
 import { DEFAULT_VIEW } from '../render/poseRenderer.ts';
 import type { PoseRenderer, PreviewView } from '../render/poseRenderer.ts';
 import { posesText } from '../app/personalPoses.ts';
-import { QUICK_KEY_COUNT, humanizePoseName } from '../app/quickPoses.ts';
+import { humanizePoseName } from '../app/quickPoses.ts';
 import type { QuickPose, QuickPoses } from '../app/quickPoses.ts';
 import { checkbox, h, selectField, slider } from './dom.ts';
+import { libraryEmpty, libraryIO, librarySearch, librarySection, libraryTabs, matchesFilter, SectionState } from './library.ts';
 
 /** Drag-and-drop data type for a pose (a QuickPose as JSON). */
 export const POSE_DRAG_TYPE = 'application/x-simposer-pose';
@@ -42,7 +43,6 @@ export interface GalleryHost {
   runDelta(delta: string, desc: string): string[];
   getQuickPoses(): QuickPoses;
   setQuickPose(index: number, qp: QuickPose | null): void;
-  resetQuickPoses(): void;
   /** add or replace poses in my poses; returns error messages */
   savePersonal(defs: PoseDef[]): string[];
   /** remove a pose from my poses; returns error messages */
@@ -182,8 +182,8 @@ export class PoseGallery {
   private trail: string[] = [];
   private filter = '';
   private category: Category = 'all';
+  private readonly sectionState = new SectionState('poses');
   private view: PreviewView = { ...DEFAULT_VIEW };
-  private editingKey: number | null = null;
   private editSource: string | null = null;
   private cat: Catalog | null = null;
   private renderedKey = '';
@@ -217,7 +217,9 @@ export class PoseGallery {
     this.libCol = h('div', { class: 'b-col b-lib' });
     this.stageCol = h('div', { class: 'b-col b-stage' }, this.stageWrap, this.controls);
     this.inspCol = h('div', { class: 'b-col b-insp' });
-    this.root = h('div', { class: 'builder' }, this.libCol, this.stageCol, this.inspCol);
+    // inspector | stage | library: the library on the right, as in the
+    // figure and scene windows
+    this.root = h('div', { class: 'builder' }, this.inspCol, this.stageCol, this.libCol);
     this.bindStage();
   }
 
@@ -238,12 +240,6 @@ export class PoseGallery {
     } else {
       this.customExpr = formatPoseExpr(fig.pose);
     }
-    this.renderedKey = '';
-  }
-
-  /** Open with a quick key in the editor. */
-  editKey(index: number | null): void {
-    this.editingKey = index;
     this.renderedKey = '';
   }
 
@@ -317,29 +313,30 @@ export class PoseGallery {
 
   private renderLibrary(): void {
     const cat = this.catalogNow;
-    const list = h('div', { class: 'pose-list' });
-    const search = h('input', { type: 'search', class: 'pose-filter', placeholder: 'Filter by name or description', value: this.filter, 'aria-label': 'Filter poses' });
-    search.addEventListener('input', () => {
-      this.filter = search.value;
-      list.replaceChildren(...this.sections(cat));
+    const list = h('div', { class: 'lib-list' });
+    const show = (): void => {
+      const sections = this.sections(cat);
+      list.replaceChildren(...(sections.length > 0 ? sections : [libraryEmpty(this.filter)]));
+    };
+    const search = librarySearch(this.filter, 'Search by name or description', 'Search poses', (v) => {
+      this.filter = v;
+      show();
     });
-    const cats: [Category, string][] = [['all', 'All'], ['whole', 'Whole'], ['parts', 'Parts'], ['mine', 'Mine'], ['scene', 'Scene']];
-    const tabs = h('div', { class: 'cat-tabs', role: 'tablist' }, ...cats.map(([c, label]) => h('button', {
-      class: `small${this.category === c ? ' active' : ''}`,
-      role: 'tab',
-      onclick: () => {
-        this.category = c;
-        this.renderLibrary();
-      },
-    }, label)));
-    list.append(...this.sections(cat));
+    const tabs = libraryTabs<Category>([
+      { id: 'all', label: 'All' },
+      { id: 'whole', label: 'Whole' },
+      { id: 'parts', label: 'Parts' },
+      { id: 'mine', label: 'Mine' },
+      { id: 'scene', label: 'Scene' },
+    ], this.category, (c) => {
+      this.category = c;
+      this.renderLibrary();
+    });
+    show();
     this.fill(this.libCol,
-      h('h3', {}, 'Quick keys'),
-      this.quickKeyRow(),
-      this.editingKey !== null ? this.quickKeyEditor(cat, this.editingKey) : null,
-      h('h3', {}, 'Library'),
-      search, tabs,
+      h('h3', {}, 'Pose library'),
       h('p', { class: 'muted' }, 'Click a pose to see how it is built. Double-click, or drag it onto the stage, to use it: a whole pose becomes the base, a part is laid onto its region.'),
+      search, tabs,
       list,
       this.importExport(cat));
   }
@@ -362,29 +359,27 @@ export class PoseGallery {
       });
       input.click();
     };
-    return h('details', { class: 'import-export' },
-      h('summary', {}, 'Import and export poses'),
-      h('p', { class: 'muted' }, 'Pose files hold `define pose` blocks, as in the scene script. Imported poses join my poses; poses of the same name are replaced.'),
-      h('div', { class: 'btns' },
-        h('button', { class: 'small', onclick: pick }, 'Import into my poses'),
-        h('button', { class: 'small', disabled: personalPoseDefs().length === 0, onclick: () => this.host.download(posesText(personalPoseDefs(), 'my poses'), 'my-poses.poses.txt') }, 'Export my poses'),
-        h('button', { class: 'small', disabled: doc.poses.length === 0, onclick: () => this.host.download(posesText(doc.poses, `poses of the scene "${doc.title}"`), 'scene.poses.txt') }, 'Export scene poses'),
-        h('button', { class: 'small', onclick: () => this.host.download(posesText(cat.lib.all(), 'every pose recipe'), 'all.poses.txt') }, 'Export all recipes')));
+    return libraryIO('poses', 'Pose files (.poses.txt) hold `define pose` blocks, as in the scene script. Imported poses join my poses; poses of the same name are replaced.', [
+      h('button', { class: 'small', onclick: pick }, 'Import into my poses'),
+      h('button', { class: 'small', disabled: personalPoseDefs().length === 0, onclick: () => this.host.download(posesText(personalPoseDefs(), 'my poses'), 'my-poses.poses.txt') }, 'Export my poses'),
+      h('button', { class: 'small', disabled: doc.poses.length === 0, onclick: () => this.host.download(posesText(doc.poses, `poses of the scene "${doc.title}"`), 'scene.poses.txt') }, 'Export scene poses'),
+      h('button', { class: 'small', onclick: () => this.host.download(posesText(cat.lib.all(), 'every pose recipe'), 'all.poses.txt') }, 'Export all recipes'),
+    ]);
   }
 
   private matches(d: PoseDef): boolean {
-    const f = this.filter.trim().toLowerCase();
-    return f.length === 0 || d.name.includes(f.replace(/\s+/g, '_')) || d.description.toLowerCase().includes(f);
+    return matchesFilter(this.filter, d.name, d.description);
   }
 
   private sections(cat: Catalog): HTMLElement[] {
     const out: HTMLElement[] = [];
+    const searching = this.filter.trim().length > 0;
     const add = (title: string, defs: PoseDef[], empty = ''): void => {
       const shown = defs.filter((d) => this.matches(d));
       if (shown.length > 0) {
-        out.push(h('section', { class: 'pose-section' }, h('h4', {}, title), h('div', { class: 'card-grid' }, ...shown.map((d) => this.card(cat, d)))));
-      } else if (empty.length > 0 && this.filter.trim().length === 0) {
-        out.push(h('section', { class: 'pose-section' }, h('h4', {}, title), h('p', { class: 'muted' }, empty)));
+        out.push(librarySection(this.sectionState, title, h('div', { class: 'card-grid' }, ...shown.map((d) => this.card(cat, d))), { count: shown.length, forceOpen: searching }));
+      } else if (empty.length > 0 && !searching) {
+        out.push(librarySection(this.sectionState, title, h('p', { class: 'muted' }, empty)));
       }
     };
     const c = this.category;
@@ -481,7 +476,7 @@ export class PoseGallery {
       class: `pose-card${whole ? ' whole' : ' part'}${selected ? ' selected' : ''}`,
       tabindex: 0,
       role: 'button',
-      title: `${d.name}${d.description.length > 0 ? `: ${d.description}` : ''}\nClick: show its recipe. Double-click or drag onto the stage: ${whole ? 'use as the base' : 'lay onto the pose'}. Drag onto a quick key: put it there.`,
+      title: `${d.name}${d.description.length > 0 ? `: ${d.description}` : ''}\nClick: show its recipe. Double-click or drag onto the stage: ${whole ? 'use as the base' : 'lay onto the pose'}. Drag onto a quick key (the Actions panel, or Settings): put it there.`,
     }, img, h('div', { class: 'pc-name' }, h('code', {}, d.name), ...this.badges(cat, d)));
     el.addEventListener('click', () => this.inspect(d.name, true));
     el.addEventListener('dblclick', () => this.useLibraryPose(d.name));
@@ -582,27 +577,6 @@ export class PoseGallery {
     });
   }
 
-  // ------------------------------------------------------------ quick keys
-
-  private quickKeyRow(): HTMLElement {
-    const qps = this.host.getQuickPoses();
-    const row = h('div', { class: 'qk-row' });
-    for (let i = 0; i < QUICK_KEY_COUNT; i++) {
-      const qp = qps[i] ?? null;
-      const tile = h('button', {
-        class: `qk-tile${qp === null ? ' empty' : ''}${this.editingKey === i ? ' active' : ''}`,
-        title: qp === null ? `Key ${i + 1} is empty: drop a pose here or click to choose one` : `${qp.label}: ${qp.pose}\nClick to edit; drag a pose here to replace it`,
-        onclick: () => {
-          this.editingKey = this.editingKey === i ? null : i;
-          this.renderLibrary();
-        },
-      }, h('span', { class: 'k' }, String(i + 1)), qp?.label ?? 'empty');
-      bindPoseDrop(tile, (dropped) => this.host.setQuickPose(i, dropped));
-      row.append(tile);
-    }
-    return row;
-  }
-
   private checkExpr(cat: Catalog, text: string): { expr: PoseExpr | null; error: string | null } {
     try {
       const expr = parsePoseExpr(text);
@@ -613,81 +587,18 @@ export class PoseGallery {
     }
   }
 
-  private quickKeyEditor(cat: Catalog, i: number): HTMLElement {
-    const qp = this.host.getQuickPoses()[i] ?? null;
-    const label = h('input', { type: 'text', value: qp?.label ?? '', placeholder: 'shown on the key', 'aria-label': `Label of key ${i + 1}` });
-    const pose = h('input', { type: 'text', class: 'mono', value: qp?.pose ?? '', placeholder: 'walk(phase = 0.3)', 'aria-label': `Pose of key ${i + 1}` });
-    const err = h('div', { class: 'errors' });
-    const close = (): void => {
-      this.editingKey = null;
-      this.renderLibrary();
-    };
-    const save = (): void => {
-      const text = pose.value.trim();
-      if (text.length === 0) {
-        this.editingKey = null;
-        this.host.setQuickPose(i, null);
-        return;
-      }
-      const r = this.checkExpr(cat, text);
-      if (r.expr === null) {
-        err.textContent = r.error ?? 'not a pose';
-        return;
-      }
-      const base = decomposeRemix(cat.lib, r.expr)?.base ?? poseName(r.expr);
-      const lbl = label.value.trim();
-      this.editingKey = null;
-      this.host.setQuickPose(i, { label: lbl.length > 0 ? lbl : humanizePoseName(base), pose: formatPoseExpr(r.expr) });
-    };
-    for (const input of [label, pose]) {
-      input.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') {
-          e.preventDefault();
-          save();
-        }
-      });
+  /**
+   * Put a pose expression on the stage (a quick key's, from the Settings
+   * window). Returns an error message, or null.
+   */
+  loadOnStage(pose: string): string | null {
+    const cat = this.catalogNow;
+    const r = this.checkExpr(cat, pose);
+    if (r.expr === null) {
+      return r.error ?? 'not a pose';
     }
-    return h('div', { class: 'qk-editor' },
-      h('div', { class: 'field' }, h('label', {}, `key ${i + 1} label`), label),
-      h('div', { class: 'field' }, h('label', {}, 'pose'), pose),
-      err,
-      h('div', { class: 'row' },
-        h('button', { class: 'small primary', onclick: save }, 'Save'),
-        h('button', {
-          class: 'small',
-          title: 'Fill in the pose being built on the stage',
-          onclick: () => {
-            pose.value = this.currentText(cat);
-            if (label.value.trim().length === 0) {
-              label.value = this.buildLabel();
-            }
-          },
-        }, 'Use the stage pose'),
-        qp !== null ? h('button', {
-          class: 'small',
-          title: 'Load this key\'s pose onto the stage',
-          onclick: () => {
-            const r = this.checkExpr(cat, qp.pose);
-            if (r.expr !== null) {
-              this.setBuildFromExpr(cat, r.expr);
-            }
-          },
-        }, 'Load on stage') : null,
-        h('button', {
-          class: 'small',
-          onclick: () => {
-            this.editingKey = null;
-            this.host.setQuickPose(i, null);
-          },
-        }, 'Clear'),
-        h('button', { class: 'small', onclick: close }, 'Close')),
-      h('div', { class: 'row' }, h('button', {
-        class: 'small',
-        onclick: () => {
-          this.editingKey = null;
-          this.host.resetQuickPoses();
-        },
-      }, 'Reset all keys to defaults')));
+    this.setBuildFromExpr(cat, r.expr);
+    return null;
   }
 
   // ------------------------------------------------------------ building
@@ -1001,7 +912,7 @@ export class PoseGallery {
     this.exprInput = expr;
     const err = h('div', { class: 'errors' });
     this.buildErr = err;
-    const chip = h('span', { class: 'drag-chip', title: 'Drag onto a quick key, here or on the action bar' }, 'drag to a key');
+    const chip = h('span', { class: 'drag-chip', title: 'Drag onto a quick key on the Actions panel or in Settings' }, 'drag to a key');
     setPoseDrag(chip, () => {
       const c = this.checkExpr(cat, this.currentText(cat));
       return c.expr === null ? null : { label: this.buildLabel(), pose: formatPoseExpr(c.expr) };
@@ -1092,7 +1003,7 @@ export class PoseGallery {
         return;
       }
     }
-    this.host.status(`Saved ${name} ${sceneOnly ? 'in this scene' : 'to my poses'}. Drag its card onto a quick key to use it from the keyboard.`, false);
+    this.host.status(`Saved ${name} ${sceneOnly ? 'in this scene' : 'to my poses'}. Drag its card onto a quick key (the Actions panel) to use it from the keyboard.`, false);
     this.build = emptyRemix(name);
     this.customExpr = null;
     this.trail = [name];

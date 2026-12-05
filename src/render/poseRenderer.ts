@@ -278,6 +278,7 @@ export class PoseRenderer {
       ground: p.ground,
       lift: p.lift,
       sit: p.sit,
+      supports: p.supports,
       support: { floorY: 0, seatY: p.sit ? SEAT_HEIGHT : null },
     };
     this.root.updateMatrixWorld(true);

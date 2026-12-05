@@ -22,6 +22,7 @@ import { creditText } from '../rig/catalog.ts';
 import type { Catalog } from '../rig/catalog.ts';
 import { humanizePoseName } from '../app/quickPoses.ts';
 import { h } from './dom.ts';
+import { libraryEmpty, libraryIO, librarySearch, librarySection, libraryTabs, matchesFilter, SectionState } from './library.ts';
 
 /** An entry of the figure library. */
 export type LibraryItem =
@@ -30,6 +31,9 @@ export type LibraryItem =
   | { kind: 'body'; body: string }
   /** a rigged model of the catalog */
   | { kind: 'model'; model: string };
+
+/** The figure library's category tabs. */
+type FigureCategory = 'all' | 'scene' | 'human' | 'models' | 'mine';
 
 export interface FigureWindowHost {
   readonly catalog: Catalog;
@@ -96,6 +100,11 @@ export class FigureWindow {
   private readonly prompt: HTMLElement;
   private readonly controls: HTMLElement;
   private readonly lib: HTMLElement;
+  private readonly libTabs: HTMLElement;
+  private readonly libList: HTMLElement;
+  private libFilter = '';
+  private libCategory: FigureCategory = 'all';
+  private readonly libState = new SectionState('figures');
   private readonly actions: HTMLElement;
 
   private readonly thumbs = new Map<string, string>();
@@ -111,7 +120,28 @@ export class FigureWindow {
     this.stageWrap = h('div', { class: 'stage-wrap fw-stage' }, this.canvas, this.stageLabel, this.stageError, this.prompt,
       h('div', { class: 'stage-hint' }, 'drag to turn, wheel to zoom, double-click to reset'));
     this.controls = h('div', { class: 'fw-controls' });
-    this.lib = h('div', { class: 'fw-lib' });
+    // the library's heading, search and import block are built once (so a
+    // redraw while typing a search keeps the focus); the tabs and the list
+    // are redrawn
+    this.libTabs = h('div');
+    this.libList = h('div', { class: 'lib-list' });
+    const zone = h('div', { class: 'dropzone' },
+      'Drop a rigged humanoid model (.glb, .vrm or .fbx) here or anywhere on the page (Mixamo, Quaternius, VRoid, Unreal-style or 3ds Max Biped bone names).');
+    zone.addEventListener('dragenter', () => zone.classList.add('over'));
+    zone.addEventListener('dragleave', () => zone.classList.remove('over'));
+    zone.addEventListener('drop', () => zone.classList.remove('over'));
+    this.lib = h('div', { class: 'fw-lib' },
+      h('h3', {}, 'Figure library'),
+      h('p', { class: 'muted' }, 'Click a figure to preview it, in the selected figure\'s pose; the buttons below load, replace or add it.'),
+      librarySearch('', 'Search by name or description', 'Search figures', (v) => {
+        this.libFilter = v;
+        this.renderLibrary();
+      }),
+      this.libTabs,
+      this.libList,
+      libraryIO('figures', 'Imported models are kept in this browser and listed under Custom figures; the x on a card removes one.', [
+        h('button', { class: 'small', onclick: () => this.host.pickModelFile() }, 'Import a model file'),
+      ], zone));
     this.actions = h('div', { class: 'fw-actions' });
     this.root = h('div', { class: 'figwin' },
       h('div', { class: 'fw-main' }, this.stageWrap, this.controls),
@@ -160,11 +190,6 @@ export class FigureWindow {
     }
   }
 
-  private fill(col: HTMLElement, ...nodes: (Node | null)[]): void {
-    const scroll = col.scrollTop;
-    col.replaceChildren(...nodes.filter((n): n is Node => n !== null));
-    col.scrollTop = scroll;
-  }
 
   // ------------------------------------------------------------ entries
 
@@ -346,33 +371,56 @@ export class FigureWindow {
     const doc = this.host.getDoc();
     const sel = this.host.selectedFigure();
     const version = this.libVersion();
-    const sections: (Node | null)[] = [h('h3', {}, 'Figure library')];
-    if (doc.figures.length > 0) {
-      sections.push(h('h4', {}, 'In this scene'), h('div', { class: 'card-grid' },
-        ...doc.figures.map((f) => this.card({ kind: 'scene', id: f.id }, version, f.id === sel?.id))));
+    const c = this.libCategory;
+    this.libTabs.replaceChildren(libraryTabs<FigureCategory>([
+      { id: 'all', label: 'All' },
+      { id: 'scene', label: 'Scene' },
+      { id: 'human', label: 'Human' },
+      { id: 'models', label: 'Models' },
+      { id: 'mine', label: 'Mine' },
+    ], c, (id) => {
+      this.libCategory = id;
+      this.renderLibrary();
+    }));
+    const searching = this.libFilter.trim().length > 0;
+    const sections: HTMLElement[] = [];
+    const add = (title: string, items: LibraryItem[], currentId: string | null, empty = ''): void => {
+      const shown = items.filter((it) => matchesFilter(this.libFilter, this.itemLabel(it), this.itemDescription(it)));
+      if (shown.length > 0) {
+        sections.push(librarySection(this.libState, title,
+          h('div', { class: 'card-grid' }, ...shown.map((it) => this.card(it, version, it.kind === 'scene' && it.id === currentId))),
+          { count: shown.length, forceOpen: searching }));
+      } else if (empty.length > 0 && !searching) {
+        sections.push(librarySection(this.libState, title, h('p', { class: 'muted' }, empty)));
+      }
+    };
+    if (c === 'all' || c === 'scene') {
+      add('In this scene', doc.figures.map((f): LibraryItem => ({ kind: 'scene', id: f.id })), sel?.id ?? null,
+        c === 'scene' ? 'The scene has no figures yet.' : '');
     }
-    sections.push(h('h4', {}, 'Human figure: body types'), h('div', { class: 'card-grid' },
-      ...BODY_PRESETS.map((b) => this.card({ kind: 'body', body: b.name }, version, false))));
-    // rigged models under their manifest groups, in the order the groups first appear
-    const groups = new Map<string, string[]>();
-    for (const e of this.host.catalog.entries) {
-      if (e.kind !== 'human') {
-        groups.set(e.group, [...(groups.get(e.group) ?? []), e.id]);
+    if (c === 'all' || c === 'human') {
+      add('Human figure: body types', BODY_PRESETS.map((b): LibraryItem => ({ kind: 'body', body: b.name })), null);
+    }
+    if (c === 'all' || c === 'models') {
+      // bundled rigged models under their manifest groups, in the order the
+      // groups first appear
+      const groups = new Map<string, string[]>();
+      for (const e of this.host.catalog.entries) {
+        if (e.kind !== 'human' && e.imported !== true) {
+          groups.set(e.group, [...(groups.get(e.group) ?? []), e.id]);
+        }
+      }
+      for (const [group, ids] of groups) {
+        add(group, ids.map((id): LibraryItem => ({ kind: 'model', model: id })), null);
       }
     }
-    for (const [group, ids] of groups) {
-      sections.push(h('h4', {}, group), h('div', { class: 'card-grid' },
-        ...ids.map((id) => this.card({ kind: 'model', model: id }, version, false))));
+    if (c === 'all' || c === 'mine') {
+      add('Custom figures', this.host.catalog.entries.filter((e) => e.imported === true).map((e): LibraryItem => ({ kind: 'model', model: e.id })), null,
+        'Models you import (Import and export figures, below) are kept here.');
     }
-    const zone = h('div', { class: 'dropzone' },
-      'Drop a rigged humanoid model (.glb, .vrm or .fbx) here or anywhere on the page (Mixamo, Quaternius, VRoid, Unreal-style or 3ds Max Biped bone names), or ',
-      h('button', { class: 'small', onclick: () => this.host.pickModelFile() }, 'choose a file'),
-      '. Imported models are kept in this browser.');
-    zone.addEventListener('dragenter', () => zone.classList.add('over'));
-    zone.addEventListener('dragleave', () => zone.classList.remove('over'));
-    zone.addEventListener('drop', () => zone.classList.remove('over'));
-    sections.push(h('h4', {}, 'Custom figures'), zone);
-    this.fill(this.lib, ...sections);
+    const scroll = this.lib.scrollTop;
+    this.libList.replaceChildren(...(sections.length > 0 ? sections : [libraryEmpty(this.libFilter)]));
+    this.lib.scrollTop = scroll;
   }
 
   private card(item: LibraryItem, version: string, current: boolean): HTMLElement {
